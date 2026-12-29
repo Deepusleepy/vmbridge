@@ -45,6 +45,7 @@ import { hookPrefix, Webhooks } from "./webhooks.ts";
 import { Workflows } from "./workflows.ts";
 import { syncWorktrees } from "./worktree-sessions.ts";
 import {
+  awaitsResult,
   hasLiveWork,
   inBackground,
   mainThreads,
@@ -2488,7 +2489,7 @@ export class Hub extends EventEmitter<HubEvents> {
   /**
    * Sleeps VMs idle longer than their provider's minutes. The VM's own shell decides: a running
    * turn, queued work, a pending approval, or an automation about to run keeps it awake, and so does an agent running
-   * in OpenCode, or on a linked machine VM Bridge cannot ask. An idle VM still running with older sign-ins restarts T3 to take the new ones, and one about to sleep
+   * in OpenCode, or on a linked machine VM Bridge cannot ask, and one that waits for a job or checks (see `awaitsResult`). An idle VM still running with older sign-ins restarts T3 to take the new ones, and one about to sleep
    * first moves to a newer T3, as nobody waits for it then.
    * A VM the user asked to sleep when done does not wait out the minutes, but waits for its background tasks.
    */
@@ -2600,7 +2601,7 @@ export class Hub extends EventEmitter<HubEvents> {
     const due = this.fleet.stale(vmId) || idle || done || leaving;
     const openCode = due && !hasLiveWork(shell) && ((await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length > 0);
     if (!openCode && (await this.updateCredentials(vmId, shell))) return;
-    if (hasLiveWork(shell) || openCode || this.runDue(vmId, now) || (due && this.awaitsLinked(vmId, threadsOf(shell)))) {
+    if (hasLiveWork(shell) || awaitsResult(shell, now) || openCode || this.runDue(vmId, now) || (due && this.awaitsLinked(vmId, threadsOf(shell)))) {
       this.fleet.touch(vmId, now);
       this.setBusy(vmId, hasLiveWork(shell));
       await this.fleet.keepAlive(vmId).catch(() => {});
@@ -2708,7 +2709,7 @@ export class Hub extends EventEmitter<HubEvents> {
       this.fleet.connected().map(async (vmId) => {
         if (this.runDue(vmId, now) || (this.fleet.leased(vmId) && !this.savingFiles.has(vmId))) return;
         const shell = await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null);
-        if (!shell || hasLiveWork(shell) || this.awaitsLinked(vmId, threadsOf(shell))) return;
+        if (!shell || hasLiveWork(shell) || awaitsResult(shell, now) || this.awaitsLinked(vmId, threadsOf(shell))) return;
         // A save could have started while the shell was being read. Recheck other leases after it finishes.
         await this.savingFiles.get(vmId);
         if (this.fleet.leased(vmId)) return;
@@ -2898,13 +2899,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Keeps what an idle VM has for while it is away. Answers what its T3 lists now, or null when work started meanwhile.
-   * `usedAt` is when it was last used as whoever found it idle read it. With `leave`, background tasks count as work too.
+   * `usedAt` is when it was last used as whoever found it idle read it. `waits` says whether a thread waits for something this would stop.
    */
-  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, leave = false) {
+  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, waits: (latest: Shell) => boolean = () => false) {
     await this.keepForAway(vmId, live, shell);
     // Caching took a while: work may have started on the VM meanwhile.
     const latest = await live.json<Shell>("/api/orchestration/shell");
-    if (hasLiveWork(latest) || (leave && threadsOf(latest).some(inBackground)) || (await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length) return null;
+    if (hasLiveWork(latest) || waits(latest) || (await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length) return null;
     // A prompt or a key that came after an agent was asked is work it did not know of.
     if (this.store.vm(vmId)?.lastActivityAt !== usedAt) return null;
     const own = this.owned(vmId, latest);
@@ -2917,12 +2918,19 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Puts an idle VM to sleep, saving its changed threads first so they stay readable. `usedAt` is when it was last used
-   * as whoever found it idle read it. With `leave`, it also leaves its machine (see `Fleet.sleep`). Answers whether it sleeps.
+   * as whoever found it idle read it. With `leave`, it also leaves its machine (see `Fleet.sleep`), but not while any
+   * background task runs. Answers whether it sleeps.
    */
   private async sleepVm(vmId: string, known?: Shell, usedAt = this.store.vm(vmId)?.lastActivityAt, leave = false) {
     const shell = known ?? (await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null));
     if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return false;
-    const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, leave)) !== null, leave).catch(() => false);
+    const waits = (latest: Shell) => {
+      if (!awaitsResult(latest, Date.now())) return leave && threadsOf(latest).some(inBackground);
+      // Counts as use, as in the sweep: the wait may end before the next one, a moment before its agent goes on.
+      this.fleet.touch(vmId);
+      return true;
+    };
+    const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, waits)) !== null, leave).catch(() => false);
     this.bump();
     this.emit("shell");
     return slept;
