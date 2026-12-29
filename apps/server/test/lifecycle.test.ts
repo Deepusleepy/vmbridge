@@ -6060,6 +6060,23 @@ describe("sign-in changes", () => {
     expect(store.vm(vm.id)?.state).toBe("sleeping");
   });
 
+  test("a saved token and an owner token each use their own commit name", async () => {
+    const { fleet, hub, settings, secrets, files } = idleFleet();
+    const account = { login: "octo", name: "Mona", avatarUrl: "", profileUrl: "", email: "1+octo@users.noreply.github.com", scopes: null, expiresAt: null, checkedAt: 0 };
+    const work = { ...account, login: "work", email: "2+work@users.noreply.github.com" };
+    settings.set("githubCommitNames", { [account.email]: "Personal", [work.email]: "Work" });
+    settings.set("github", account);
+    secrets.set("github.token", "ghp_saved");
+    secrets.set("github.owners", JSON.stringify([{ owner: "acme", account: work, token: "work-secret" }]));
+    const vm = await fleet.create();
+    await fleet.ensure(vm.id);
+    expect(files["/workspace/.vmbridge/gitconfig"]).toContain('name = "Personal"');
+    secrets.set("github.token", null);
+    settings.set("github", null);
+    await hub.credentialsChanged();
+    expect(files["/workspace/.vmbridge/gitconfig"]).toContain('name = "Work"');
+  });
+
   test("a removed GitHub token leaves the VM at once, even mid-turn", async () => {
     const { fleet, hub, t3, files, secrets, settings, server } = idleFleet();
     secrets.set("github.token", "github_pat_old");
@@ -6387,6 +6404,33 @@ describe("a GitHub App", () => {
     driver.create = async () => box;
     return { ...context, github, project, given };
   }
+
+  test("a commit name follows the account through token refresh, wake and fallback to the app", async () => {
+    const { fleet, settings, secrets, hub, files } = await withApp("octocat/app");
+    const config = () => files["/workspace/.vmbridge/gitconfig"];
+    const vm = await fleet.create();
+    await fleet.ensure(vm.id);
+    expect(config()).toContain('name = "Mona Octocat"');
+
+    settings.set("githubCommitNames", { [account.email]: "My Handle" });
+    await hub.credentialsChanged();
+    expect(config()).toContain('name = "My Handle"');
+    expect(config()).toContain(`email = "${account.email}"`);
+
+    await fleet.sleep(vm.id);
+    secrets.set("github.token", "ghp_saved");
+    settings.set("github", { ...account, name: "New profile name" });
+    await fleet.ensure(vm.id);
+    expect(config()).toContain('name = "My Handle"');
+    settings.set("github", { ...account, name: "Another person", email: "2+other@users.noreply.github.com" });
+    await hub.credentialsChanged();
+    expect(config()).toContain('name = "Another person"');
+
+    secrets.set("github.token", null);
+    settings.set("github", null);
+    await hub.credentialsChanged();
+    expect(config()).toContain('name = "My Handle"');
+  });
 
   test("gives a VM tokens for the repositories on it, before it clones another, and never in the environment", async () => {
     const { fleet, store, secrets, settings, github, project, given, files, box } = await withApp("octocat/app", "octocat/web", "octocat/private");

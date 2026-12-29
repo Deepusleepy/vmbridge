@@ -10,6 +10,34 @@ const answer = (response: Response) => spyOn(globalThis, "fetch").mockResolvedVa
 
 afterEach(() => mock.restore());
 
+test("only connected accounts accept a commit name, and clearing it restores the default", async () => {
+  const db = openDatabase(":memory:");
+  const settings = new Settings(db);
+  const email = "1+octo@users.noreply.github.com";
+  const admin = new Admin({
+    settings, secrets: new Secrets(db, testEncryption),
+    network: { allows: () => true }, auth: { authenticated: () => true },
+    store: { db }, fleet: { emit() {}, githubApps: { author: { email, name: "Mona" } } }, hub: { credentialsChanged: async () => {} },
+  } as unknown as AdminDeps);
+  const put = (name: string, address = email) => admin.fetch(
+    new Request("https://bridge.test/admin/api/github/commit-name", {
+      method: "PUT", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ email: address, name }),
+    }),
+    { address: "127.0.0.1", secure: true },
+  );
+  try {
+    expect((await put("  octo  ")).ok).toBe(true);
+    expect((await put("other", "other@example.com")).status).toBe(400);
+    for (const name of ["a\nb", "a<b>", "a".repeat(101)]) expect((await put(name)).status).toBe(400);
+    expect(settings.get("githubCommitNames")).toEqual({ [email]: "octo" });
+    expect((await put("")).ok).toBe(true);
+    expect(settings.get("githubCommitNames")).toEqual({});
+  } finally {
+    db.database.close();
+  }
+});
+
 test("owner tokens stay encrypted, override only that owner and can be checked, rotated and removed independently", async () => {
   const db = openDatabase(":memory:");
   const secrets = new Secrets(db, testEncryption);

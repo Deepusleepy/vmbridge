@@ -690,6 +690,20 @@ export class Admin {
       return json({ ok: true });
     }
 
+    if (path === "/github/commit-name" && method === "PUT") {
+      const { email, name } = await body(request);
+      if (typeof email !== "string" || !this.githubAuthors().some((author) => author.email === email)) throw new BadRequest("Reload Accounts to choose a connected GitHub account.");
+      const commitName = text(name, "The commit name");
+      if (commitName.length > 100 || /[<>\p{Cc}]/u.test(commitName) || /^\.+$/.test(commitName)) throw new BadRequest("Use up to 100 characters without angle brackets or control characters.");
+      const names = settings.get("githubCommitNames");
+      if (commitName) names[email] = commitName;
+      else delete names[email];
+      settings.set("githubCommitNames", names);
+      fleet.emit("changed");
+      void hub.credentialsChanged().catch(() => {});
+      return json({ ok: true });
+    }
+
     // Older servers ignore query parameters on /github. Keep owner writes on a separate route.
     const ownerRoute = path === "/github/owner" || path === "/github/owner/check";
     const checkGitHub = (path === "/github/check" || path === "/github/owner/check") && method === "POST";
@@ -1398,6 +1412,7 @@ export class Admin {
       github: secrets.has("github.token") ? settings.get("github") : null,
       githubOwners: githubOwners(secrets).map(({ owner, account }) => ({ owner, account })),
       githubApps: fleet.githubApps.list(),
+      githubAuthors: this.githubAuthors(),
       githubAccess: fleet.githubApps.active
         ? fleet.githubRepositories().map((repo) => ({ repo, access: fleet.githubApps.reaches(repo) ? "app" : githubTokenFor(secrets, repo) ? "token" : "none" }))
         : [],
@@ -1437,6 +1452,18 @@ export class Admin {
       notifications: this.deps.notifications.address(),
       capy: this.capyInfo(),
     };
+  }
+
+  private githubAuthors(): Overview["githubAuthors"] {
+    const { fleet, secrets, settings } = this.deps;
+    const names = settings.get("githubCommitNames");
+    const authors = new Map<string, string>();
+    const app = fleet.githubApps.author;
+    if (app) authors.set(app.email, app.name);
+    for (const { account } of githubOwners(secrets)) authors.set(account.email, account.name ?? account.login);
+    const account = secrets.has("github.token") && settings.get("github");
+    if (account) authors.set(account.email, account.name ?? account.login);
+    return Array.from(authors, ([email, defaultName]) => ({ email, defaultName, commitName: names[email] ?? null }));
   }
 
   private capyInfo(): CapyInfo | null {
