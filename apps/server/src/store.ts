@@ -242,7 +242,7 @@ export interface Turn {
 }
 
 /** JSON caches of what each VM's T3 server last reported, kept so sleeping VMs still render. */
-type SnapshotKind = "shell" | "config" | "scheduled_tasks" | "opencode_due" | "unfinished_checkpoint";
+type SnapshotKind = "shell" | "config" | "scheduled_tasks" | "opencode_due" | "unfinished_checkpoint" | "agent_wakes";
 
 /** Under Durable Object SQL's 2 MB value limit: a UTF-16 unit takes at most 3 bytes of UTF-8, and sealing adds a third. */
 const projectionPartChars = 480_000;
@@ -772,8 +772,8 @@ export class Store extends EventEmitter<{ openCodeRevoked: [projectId: string] }
         `INSERT INTO vm_snapshots (vm_id, ${kind}) VALUES (?, ?) ON CONFLICT (vm_id) DO UPDATE SET ${kind} = excluded.${kind}`,
         vmId, JSON.stringify(value),
       );
-    // The rest are what T3 reports again when the VM connects. OpenCode's next run is on record only here.
-    if (kind === "opencode_due") save();
+    // The rest are what T3 reports again when the VM connects. OpenCode's next run and VM Bridge's own wakes are on record only here.
+    if (kind === "opencode_due" || kind === "agent_wakes") save();
     else this.db.unsynced(save);
   }
 
