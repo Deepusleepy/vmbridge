@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import type { PullRequest } from "@vmbridge/contracts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Overview, PullRequest } from "@vmbridge/contracts";
 import { Admin, type AdminDeps } from "../src/admin.ts";
 import { openDatabase } from "../src/bun/sqlite.ts";
 import { fetchGitHubAccount, fetchGitHubRepos, fetchPullRequest, fetchPullRequestNews, fetchRepoFile, githubOwners, githubTokenFor, GitHubRejected, PullRequests } from "../src/github.ts";
+import { dashboardKey, start } from "../src/index.ts";
 import { Secrets, Settings } from "../src/settings.ts";
 import { testEncryption } from "./key.ts";
 
@@ -29,12 +33,49 @@ test("only connected accounts accept a commit name, and clearing it restores the
   try {
     expect((await put("  octo  ")).ok).toBe(true);
     expect((await put("other", "other@example.com")).status).toBe(400);
-    for (const name of ["a\nb", "a<b>", "a".repeat(101)]) expect((await put(name)).status).toBe(400);
+    for (const name of ["a\nb", "a<b>", "a".repeat(101), '"', "...", ` .,:;"'\\ `]) expect((await put(name)).status).toBe(400);
     expect(settings.get("githubCommitNames")).toEqual({ [email]: "octo" });
     expect((await put("")).ok).toBe(true);
     expect(settings.get("githubCommitNames")).toEqual({});
   } finally {
     db.database.close();
+  }
+});
+
+test("owners that share an account show the first one's name, which VMs commit with", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vmbridge-github-"));
+  const password = "github test password";
+  const keys = dashboardKey(dir);
+  await keys.set(password);
+  keys.close();
+  const bridge = await start({ dir, host: "127.0.0.1", port: 0 });
+  const origin = `http://127.0.0.1:${bridge.port}`;
+  let profileName = "Old profile";
+  const realFetch = globalThis.fetch;
+  spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith(origin)) return realFetch(input, init);
+    if (url.includes("/user/repos")) return Response.json([]);
+    return Response.json({ id: 1, login: "octo", name: profileName, avatar_url: "", html_url: "" });
+  }) as typeof fetch);
+  try {
+    const login = await fetch(`${origin}/admin/api/login`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ key: password }) });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const send = async (method: string, path: string, body?: object) => {
+      const response = await fetch(`${origin}/admin/api${path}`, { method, headers: { origin, cookie, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    await send("PUT", "/github/owner?owner=acme", { token: "first" });
+    await send("PUT", "/github/owner?owner=beta", { token: "second" });
+    profileName = "New profile";
+    await send("POST", "/github/owner/check?owner=beta", {});
+    const overview = (await send("GET", "/overview")) as Overview;
+    expect(overview.githubOwners.map(({ account }) => account.name)).toEqual(["Old profile", "New profile"]);
+    expect(overview.githubAuthors).toEqual([{ email: "1+octo@users.noreply.github.com", defaultName: "Old profile", commitName: null }]);
+  } finally {
+    await bridge.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -694,7 +694,9 @@ export class Admin {
       const { email, name } = await body(request);
       if (typeof email !== "string" || !this.githubAuthors().some((author) => author.email === email)) throw new BadRequest("Reload Accounts to choose a connected GitHub account.");
       const commitName = text(name, "The commit name");
-      if (commitName.length > 100 || /[<>\p{Cc}]/u.test(commitName) || /^\.+$/.test(commitName)) throw new BadRequest("Use up to 100 characters without angle brackets or control characters.");
+      if (commitName.length > 100 || /[<>\p{Cc}]/u.test(commitName)) throw new BadRequest("Use up to 100 characters without angle brackets or control characters.");
+      // Git drops these from the ends of a name, and refuses to commit when nothing is left.
+      if (/^[\s.,:;"'\\]+$/.test(commitName)) throw new BadRequest("Use a name with more than punctuation.");
       const names = settings.get("githubCommitNames");
       if (commitName) names[email] = commitName;
       else delete names[email];
@@ -1457,12 +1459,14 @@ export class Admin {
   private githubAuthors(): Overview["githubAuthors"] {
     const { fleet, secrets, settings } = this.deps;
     const names = settings.get("githubCommitNames");
+    const saved = secrets.has("github.token") && settings.get("github");
     const authors = new Map<string, string>();
+    // The first name an email has here is the one VMs commit with, as in `Fleet.credentials`.
+    for (const { email, name, login } of [...(saved ? [saved] : []), ...githubOwners(secrets).map(({ account }) => account)]) {
+      if (!authors.has(email)) authors.set(email, name ?? login);
+    }
     const app = fleet.githubApps.author;
-    if (app) authors.set(app.email, app.name);
-    for (const { account } of githubOwners(secrets)) authors.set(account.email, account.name ?? account.login);
-    const account = secrets.has("github.token") && settings.get("github");
-    if (account) authors.set(account.email, account.name ?? account.login);
+    if (app && !authors.has(app.email)) authors.set(app.email, app.name);
     return Array.from(authors, ([email, defaultName]) => ({ email, defaultName, commitName: names[email] ?? null }));
   }
 
