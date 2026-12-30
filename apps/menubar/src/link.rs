@@ -40,6 +40,7 @@ enum Command {
     SignIn(String),
     SignOut,
     Refresh,
+    Resumed,
     Notifies(bool),
     Close,
 }
@@ -154,6 +155,10 @@ impl Link {
         self.send(Command::Refresh);
     }
 
+    pub fn resumed(&self) {
+        self.send(Command::Resumed);
+    }
+
     /// Whether VM Bridge leaves its notifications on this Mac to this app.
     pub fn set_notifies(&self, on: bool) {
         self.send(Command::Notifies(on));
@@ -244,7 +249,7 @@ impl Worker {
                     self.typed = false;
                     return true;
                 }
-                Ok(Message::Saved(None) | Message::Command(Command::Refresh)) if pause.is_some() => return true,
+                Ok(Message::Saved(None) | Message::Command(Command::Refresh | Command::Resumed)) if pause.is_some() => return true,
                 Ok(Message::Command(Command::Notifies(on))) => self.notifies = on,
                 Ok(Message::Command(Command::Close)) => {
                     self.forget();
@@ -337,8 +342,8 @@ impl Worker {
         let mut heard = SystemTime::now();
         let mut streaming = false;
         loop {
-            let silent = heard.elapsed().unwrap_or_default() > SILENT;
-            match self.inbox.recv_timeout(POLL) {
+            let timeout = if streaming { SILENT.saturating_sub(heard.elapsed().unwrap_or_default()) } else { POLL };
+            match self.inbox.recv_timeout(timeout) {
                 Ok(Message::Line(number, line)) if number == stream => {
                     heard = SystemTime::now();
                     if let Some(data) = line.strip_prefix("data: ") {
@@ -357,7 +362,7 @@ impl Worker {
                         self.forget();
                         return Next::Close;
                     }
-                    Command::Refresh if silent => return Next::Again,
+                    Command::Refresh | Command::Resumed if heard.elapsed().unwrap_or_default() >= SILENT => return Next::Again,
                     Command::Refresh => {
                         if let Err(failure) = self.refresh() {
                             return self.failed(failure);
@@ -367,9 +372,9 @@ impl Worker {
                         self.notifies = on;
                         return Next::Again;
                     }
-                    Command::Notifies(_) | Command::SignIn(_) => {}
+                    Command::Resumed | Command::Notifies(_) | Command::SignIn(_) => {}
                 },
-                Err(RecvTimeoutError::Timeout) if silent && streaming => return Next::Again,
+                Err(RecvTimeoutError::Timeout) if streaming && heard.elapsed().unwrap_or_default() >= SILENT => return Next::Again,
                 Err(RecvTimeoutError::Timeout) if !streaming => {
                     if let Err(failure) = self.refresh() {
                         return self.failed(failure);
@@ -390,10 +395,10 @@ impl Worker {
 
     fn live(&mut self, data: &str) {
         match serde_json::from_str(data) {
-            Ok(Live::Overview { overview }) => self.overview(overview),
-            Ok(Live::Traffic { event }) => (self.report)(Event::Traffic(event)),
+            Ok(Live::Overview(overview)) => self.overview(overview),
+            Ok(Live::Traffic(event)) if event.kind != "rpc" => (self.report)(Event::Traffic(event)),
             Ok(Live::Notice(notice)) => (self.report)(Event::Notice(notice)),
-            Ok(Live::Unknown) => {}
+            Ok(Live::Traffic(_) | Live::Unknown) => {}
             Err(error) => eprintln!("vmbridge: unreadable event: {error}"),
         }
     }
