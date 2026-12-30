@@ -1460,13 +1460,14 @@ export class Admin {
     const { fleet, secrets, settings } = this.deps;
     const names = settings.get("githubCommitNames");
     const saved = secrets.has("github.token") && settings.get("github");
+    // As in `Fleet.credentials`: with a default token VMs commit only as its account, and otherwise the first name an email has here is used.
+    const accounts = saved ? [saved] : githubOwners(secrets).map(({ account }) => account);
     const authors = new Map<string, string>();
-    // The first name an email has here is the one VMs commit with, as in `Fleet.credentials`.
-    for (const { email, name, login } of [...(saved ? [saved] : []), ...githubOwners(secrets).map(({ account }) => account)]) {
+    for (const { email, name, login } of accounts) {
       if (!authors.has(email)) authors.set(email, name ?? login);
     }
     const app = fleet.githubApps.author;
-    if (app && !authors.has(app.email)) authors.set(app.email, app.name);
+    if (!saved && app && !authors.has(app.email)) authors.set(app.email, app.name);
     return Array.from(authors, ([email, defaultName]) => ({ email, defaultName, commitName: names[email] ?? null }));
   }
 

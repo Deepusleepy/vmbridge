@@ -42,7 +42,7 @@ test("only connected accounts accept a commit name, and clearing it restores the
   }
 });
 
-test("owners that share an account show the first one's name, which VMs commit with", async () => {
+test("the accounts to name are those VMs commit as: the default token's, or else each owner's with the first one's name", async () => {
   const dir = mkdtempSync(join(tmpdir(), "vmbridge-github-"));
   const password = "github test password";
   const keys = dashboardKey(dir);
@@ -56,6 +56,7 @@ test("owners that share an account show the first one's name, which VMs commit w
     const url = String(input);
     if (url.startsWith(origin)) return realFetch(input, init);
     if (url.includes("/user/repos")) return Response.json([]);
+    if (new Headers(init?.headers).get("authorization") === "Bearer default") return Response.json({ id: 2, login: "mona", name: "Mona", avatar_url: "", html_url: "" });
     return Response.json({ id: 1, login: "octo", name: profileName, avatar_url: "", html_url: "" });
   }) as typeof fetch);
   try {
@@ -73,6 +74,8 @@ test("owners that share an account show the first one's name, which VMs commit w
     const overview = (await send("GET", "/overview")) as Overview;
     expect(overview.githubOwners.map(({ account }) => account.name)).toEqual(["Old profile", "New profile"]);
     expect(overview.githubAuthors).toEqual([{ email: "1+octo@users.noreply.github.com", defaultName: "Old profile", commitName: null }]);
+    await send("PUT", "/github", { token: "default" });
+    expect(((await send("GET", "/overview")) as Overview).githubAuthors).toEqual([{ email: "2+mona@users.noreply.github.com", defaultName: "Mona", commitName: null }]);
   } finally {
     await bridge.stop();
     rmSync(dir, { recursive: true, force: true });
