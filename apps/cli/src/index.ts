@@ -50,6 +50,8 @@ Usage:
   vmbridge grok resume [<id>]                          Open a worktree again, picked from a list
   vmbridge droid [--branch <name>]                     Open Droid on a VM, in a new worktree of this repository
   vmbridge droid resume [<id>]                         Open a worktree again, picked from a list
+  vmbridge rex setup|remove                            Add or remove the VM Bridge actions in Rex
+  vmbridge resume --json                               List this repository’s sessions without waking any VM
   vmbridge resume [<id>]                               Open any agent's session again, picked from a list
   vmbridge ls                                          List the VMs
   vmbridge new [--provider <id>] [--size <id>]         Make a VM, such as --provider boat --size 4x8
@@ -312,6 +314,7 @@ async function main() {
       project: { type: "string" },
       run: { type: "string" },
       branch: { type: "string" },
+      "rex-home": { type: "string" },
       json: { type: "boolean" },
       force: { type: "boolean" },
       yes: { type: "boolean", short: "y" },
@@ -330,6 +333,12 @@ async function main() {
   const [command = "run", subcommand] = positionals;
   if (values.help) return console.log(help);
   if (values.version) return console.log(version);
+  // Actions run under Rex's environment, which can have a different pairing or CI credentials.
+  if (values["rex-home"]) {
+    process.env.VMBRIDGE_HOME = values["rex-home"];
+    delete process.env.VMBRIDGE_URL;
+    delete process.env.VMBRIDGE_TOKEN;
+  }
 
   const agent = terminalAgents.find((entry) => entry.kind === command);
   if (agent) {
@@ -342,7 +351,9 @@ async function main() {
     case "run":
       return run(serverOptions(values));
     case "resume":
-      return resume(terminalAgents, subcommand);
+      return resume(terminalAgents, subcommand, values.json);
+    case "rex":
+      return (await import("./rex.ts")).rex(terminalAgents, positionals.slice(1), values.branch);
     case "start":
       return startService();
     case "stop":
