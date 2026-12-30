@@ -22,8 +22,12 @@ fn variables(state: &State, overview: &Overview) -> El {
         }
         None => {}
     }
+    let visit = state.visit();
     let add = state.env_form.is_none().then(|| {
-        icon_button("env-add", &icons::ADD, "Add a variable", |state: &mut State, tx: &mut Tx| {
+        icon_button("env-add", &icons::ADD, "Add a variable", move |state: &mut State, tx: &mut Tx| {
+            if state.visit() != visit {
+                return;
+            }
             state.open_env_form(None);
             tx.focus_when_shown("env-name", false);
         })
@@ -38,6 +42,7 @@ fn variables(state: &State, overview: &Overview) -> El {
 }
 
 fn variable(state: &State, name: &str) -> El {
+    let visit = state.visit();
     let (change, remove) = (name.to_owned(), name.to_owned());
     moves::joins(row())
         .key(format!("env-{name}"))
@@ -49,17 +54,26 @@ fn variable(state: &State, name: &str) -> El {
         .child(say(name, MONO, kit::foreground()).grow(1.0).min_w(0.0).truncate())
         .child(say("••••••", SMALL, kit::faint()).a11y_hidden())
         .child(icon_button(format!("env-change-{name}"), &icons::EDIT, "Change", move |state: &mut State, tx: &mut Tx| {
+            if state.visit() != visit {
+                return;
+            }
             state.open_env_form(Some(change.clone()));
             tx.focus_when_shown("env-value", false);
         }))
-        .child(icon_button(format!("env-remove-{name}"), &icons::TRASH, "Remove", move |state: &mut State| {
-            state.confirm = Some(Confirm {
-                title: format!("Remove {remove}?"),
-                text: "VMs lose it once nothing runs on them. If it was a secret, revoke it at its source too.".into(),
-                action: "Remove",
-                call: Call::delete(format!("/env/{remove}")).done(format!("{remove} removed")),
-            });
-        }))
+        .child(icon_button(
+            format!("env-remove-{name}"),
+            &icons::TRASH,
+            "Remove",
+            state.on_server(move |state| {
+                state.confirm = Some(Confirm {
+                    machine: None,
+                    title: format!("Remove {remove}?"),
+                    text: "VMs lose it once nothing runs on them. If it was a secret, revoke it at its source too.".into(),
+                    action: "Remove",
+                    call: Call::delete(format!("/env/{remove}")).done(format!("{remove} removed")),
+                });
+            }),
+        ))
         .opacity(if state.busy() { 0.7 } else { 1.0 })
 }
 
@@ -80,13 +94,13 @@ fn form(state: &State, changing: Option<&str>) -> El {
     };
     let hint = if changing.is_some() { "New value" } else { "Value" };
     let value =
-        field("env-value", "Value", &fields.env_value, hint, false, |state| &mut state.fields.env_value, |state, _| state.save_env());
+        field("env-value", "Value", &fields.env_value, hint, false, |state| &mut state.fields.env_value, state.on_server(State::save_env));
     let buttons = row()
         .gap(8.0)
         .justify_end()
         .child(button("env-cancel", "Cancel", None, Look::Ghost, true, |state: &mut State| state.close_env_form()))
-        .child(button("env-save", "Save", None, Look::Primary, named && !state.busy(), |state: &mut State| state.save_env()));
-    moves::joins(col()).key("env-form").padding(12.0).gap(8.0).fill(kit::muted().alpha(0.5)).child(name).child(value).child(buttons)
+        .child(button("env-save", "Save", None, Look::Primary, named && !state.busy(), state.on_server(State::save_env)));
+    moves::joins(col()).key("env-form").padding(12.0).gap(8.0).fill(kit::muted()).child(name).child(value).child(buttons)
 }
 
 /// The sign-ins agents use on every VM, by agent as in the dashboard. Each agent uses one at a time.
@@ -110,11 +124,16 @@ fn agents(state: &State, overview: &Overview) -> Option<El> {
             badge("In use", kit::foreground())
         } else {
             let path = format!("/agents/{}/use", profile.id);
-            button(format!("use-{}", profile.id), "Use", None, Look::Outline, !state.busy(), move |state: &mut State| {
-                state.call(Call::post(path.clone(), json!({})));
-            })
+            button(
+                format!("use-{}", profile.id),
+                "Use",
+                None,
+                Look::Secondary,
+                !state.busy(),
+                state.on_server(move |state| state.call(Call::post(path.clone(), json!({})))),
+            )
         };
-        account(state, &profile.agent, &profile.name, Some(detail), control)
+        account(state, &profile.agent, &profile.name, Some(detail), control).key(format!("agent-{}", profile.id))
     };
     let sorted = ["codex", "claude", "opencode"].iter().flat_map(|agent| overview.agents.iter().filter(move |one| one.agent == *agent));
     (!overview.agents.is_empty()).then(|| kit::section("Agent sign-ins", None, kit::rows(sorted.map(line))))
@@ -140,7 +159,7 @@ fn accounts(state: &State, overview: &Overview, now: i64) -> El {
             Some(trouble) => Some(say(trouble, SMALL, kit::destructive()).max_lines(2)),
             None => signed_in.map(|account| kit::private(state, account)),
         };
-        account(state, &provider.id, &provider.label, detail, badge(words, color))
+        account(state, &provider.id, &provider.label, detail, badge(words, color)).key(format!("account-{}", provider.id))
     };
     kit::section("Accounts", None, kit::rows(std::iter::once(github).chain(overview.providers.iter().map(provider))))
 }
