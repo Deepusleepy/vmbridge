@@ -85,6 +85,14 @@ fn main() {
                 tx.close_window();
             }
         })
+        .on_power(|state, event, tx| {
+            tx.live_only();
+            if let rune::PowerEvent::DidWake { .. } = event {
+                for link in state.servers.iter().filter_map(|server| server.link.as_ref()) {
+                    link.resumed();
+                }
+            }
+        })
         .on_close(|state, _| {
             CLOSED_AT.store(now_ms(), Ordering::Relaxed);
             state.open = false;
