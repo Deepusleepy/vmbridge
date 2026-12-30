@@ -808,7 +808,13 @@ mod requests {
             }
         });
         assert!(text(&panel, "15 min") && text(&panel, "30 min") && text(&panel, "45 min"));
-        dispatch(&mut panel, &["idle-more-boat"], Method::PUT, "/settings", Some(json!({"providerIdleMinutes":{"boat":35}})));
+        dispatch(
+            &mut panel,
+            &["idle-more-boat"],
+            Method::PUT,
+            "/settings",
+            Some(json!({"expectedProviderIdleMinutes":{},"providerIdleMinutes":{"boat":35}})),
+        );
         update(&mut panel, |s, _| {
             s.sample_data().settings =
                 serde_json::from_value(json!({"providerIdleMinutes":{"instabox":1,"boat":19,"aws":240,"ssh":12}})).unwrap();
@@ -818,7 +824,10 @@ mod requests {
             &["idle-less-boat"],
             Method::PUT,
             "/settings",
-            Some(json!({"providerIdleMinutes":{"instabox":1,"boat":15,"aws":240,"ssh":12}})),
+            Some(json!({
+                "expectedProviderIdleMinutes":{"instabox":1,"boat":19,"aws":240,"ssh":12},
+                "providerIdleMinutes":{"instabox":1,"boat":15,"aws":240,"ssh":12}
+            })),
         );
     }
 
@@ -870,27 +879,22 @@ fn low_disk_notices_can_be_dismissed_and_open_the_correct_vm_on_a_cold_or_warm_s
 #[test]
 fn warnings_open_the_matching_management_page_and_return_to_alerts() {
     let scene = load_scene("all-alerts");
-    let mut sample = State::new(None);
-    scene(&mut sample);
-    for line in sample.server().highlights(now_ms()) {
-        let (tab, key) = match line.goes {
-            Goes::Settings => (Tab::Settings, "budget-section".into()),
-            Goes::Device(id) => (Tab::Devices, format!("device-{id}")),
-            Goes::Agent(id) => (Tab::Secrets, format!("agent-{id}")),
-            Goes::Provider(id) => (Tab::Secrets, format!("account-{id}")),
-            _ => continue,
-        };
+    for (warning, tab, key) in [
+        ("highlight-budget", Tab::Settings, "budget-section"),
+        ("highlight-device-c1", Tab::Devices, "device-c1"),
+        ("highlight-agent-a1", Tab::Secrets, "agent-a1"),
+        ("highlight-provider-instabox", Tab::Secrets, "account-instabox"),
+    ] {
         let mut state = State::new(None);
         scene(&mut state);
         let mut panel = Runtime::new(state, view, SIZE, Env::new(false, 2.0));
         settle(&mut panel);
-        update(&mut panel, move |_, tx| tx.focus(line.key, true));
-        press(&mut panel, Key::Enter);
-        assert_eq!(panel.state.tab, tab);
+        activate(&mut panel, warning);
+        assert_eq!(panel.state.tab, tab, "{warning}");
         assert_eq!(focus(&panel).as_deref(), Some("admin-back"));
         let parts = panel.elements();
         let rect = |key: &str| by_key(&parts, key).rect;
-        let [_, top, _, height] = rect(&key);
+        let [_, top, _, height] = rect(key);
         assert!(top >= rect("subhead")[3] && top + height <= rect("utilities")[1], "{key} at {top} with height {height}");
         activate(&mut panel, "admin-back");
         assert_eq!(panel.state.menu, Some(Menu::Alerts));

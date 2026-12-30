@@ -514,7 +514,13 @@ mod tests {
         let client = Client::new(&origin);
         client.login("right").unwrap();
         let sent = client.set_idle("instabox", Some(5), 10).unwrap();
-        assert_eq!(sent, serde_json::json!({"providerIdleMinutes":{"instabox":10,"boat":35}}));
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "expectedProviderIdleMinutes": {"instabox":5,"boat":35},
+                "providerIdleMinutes": {"instabox":10,"boat":35}
+            })
+        );
         assert!(client.set_idle("boat", Some(30), 40).is_err());
         assert_eq!(seen.lock().unwrap().iter().filter(|request| *request == "PUT /settings").count(), 1);
     }
