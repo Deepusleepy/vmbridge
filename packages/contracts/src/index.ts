@@ -1023,6 +1023,7 @@ export interface Overview {
   github: GitHubAccount | null;
   githubOwners: { owner: string; account: GitHubAccount }[];
   githubApps: GitHubAppInfo[];
+  githubAuthors: { email: string; defaultName: string; commitName: string | null }[];
   /** The GitHub repositories VM Bridge holds, once an app is installed. */
   githubAccess: GitHubRepositoryAccess[];
   agents: AgentProfile[];

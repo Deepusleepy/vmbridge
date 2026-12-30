@@ -40,6 +40,7 @@ export interface SettingValues {
   t3Version: string | null;
   /** The GitHub account VM Bridge's token belongs to. The token itself is the `github.token` secret. */
   github: GitHubAccount | null;
+  githubCommitNames: Record<string, string>;
   /** T3 shell snapshot sequence. Only grows, across restarts, so clients never see it go back. */
   shellSequence: number;
   /** T3 agent provider switches and display names set from T3's settings screen. */
@@ -142,6 +143,7 @@ const defaults: { [K in keyof SettingValues]: () => SettingValues[K] } = {
   capyProvider: () => null,
   t3Version: () => null,
   github: () => null,
+  githubCommitNames: () => ({}),
   shellSequence: () => 0,
   agentPreferences: () => ({}),
   keybindings: () => [],

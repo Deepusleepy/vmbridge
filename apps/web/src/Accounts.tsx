@@ -85,6 +85,12 @@ export function Accounts({ overview }: { overview: Overview }) {
         <>
           <GitHubApps overview={overview} />
           <GitHub overview={overview} />
+          {Boolean(overview.githubAuthors?.length) && (
+            <Section title="Git commit name">
+              {overview.githubAuthors.map((author) => <CommitName key={`${author.email}:${author.commitName ?? ""}`} author={author} />)}
+              <p className="text-sm text-muted-foreground">Leave blank to use the GitHub profile name. A name set in a repository takes precedence.</p>
+            </Section>
+          )}
         </>
       )}
       {tab === "agents" && <Agents profiles={overview.agents} />}
@@ -760,6 +766,30 @@ function ProviderForm({ provider, overview, onSaved }: { provider: ProviderListi
 
 type GitHubFormMode = { kind: "add" } | { kind: "replace"; owner: string | null };
 
+function CommitName({ author }: { author: Overview["githubAuthors"][number] }) {
+  const { email, defaultName, commitName } = author;
+  const [name, setName] = useState(commitName ?? "");
+  const action = useAction();
+  return (
+    <form
+      className="flex items-start gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void action.run(() => api("/github/commit-name", { method: "PUT", body: { email, name } }));
+      }}
+    >
+      <Field className="min-w-0">
+        <Input aria-label={`Commit name for ${defaultName}`} value={name} placeholder={defaultName} maxLength={100} disabled={action.busy} onChange={(event) => setName(event.target.value)} />
+        <FieldDescription className="break-all">
+          {name.trim() || defaultName} &lt;<Private>{email}</Private>&gt;
+        </FieldDescription>
+        {action.error && <FieldError>{action.error}</FieldError>}
+      </Field>
+      <Button disabled={action.busy || name.trim() === (commitName ?? "")}>Save</Button>
+    </form>
+  );
+}
+
 function GitHub({ overview }: { overview: Overview }) {
   const appsInstalled = overview.githubApps.some((app) => app.installed);
   const [form, setForm] = useState<GitHubFormMode | null>(null);
@@ -833,7 +863,7 @@ function GitHub({ overview }: { overview: Overview }) {
                 <span>
                   {commitsAs ? (
                     <>
-                      Commits as {account.name ?? account.login} &lt;<Private>{account.email}</Private>&gt;
+                      Commits as {overview.githubAuthors?.find((author) => author.email === account.email)?.commitName ?? account.name ?? account.login} &lt;<Private>{account.email}</Private>&gt;
                     </>
                   ) : (
                     <>Token holder @{account.login}</>

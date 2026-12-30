@@ -4223,6 +4223,8 @@ ${makeWorktreeProgram(checkout, name, branch, base)}`,
       ...(owners.length && !active ? { githubOwners: owners } : {}),
       ...(Object.keys(env).length ? { env } : {}),
     };
+    const author = credentials.github ?? credentials.githubOwners?.[0];
+    if (author?.email) author.name = this.settings.get("githubCommitNames")[author.email] ?? author.name;
     const fingerprint = credentialsFingerprint(credentials, this.store.encryption);
     const kind = this.credentialsKind(vm);
     if (fingerprint !== this.latest.get(kind)) {
