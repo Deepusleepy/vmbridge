@@ -75,6 +75,34 @@ fn variable(state: &State, name: &str) -> El {
         .opacity(if state.busy() { 0.7 } else { 1.0 })
 }
 
+/// The value after the `=` of a copied line, read as the dashboard reads it (apps/web/src/lib/env-paste.ts). None when its
+/// quote never closes or it has a line break, which the field cannot hold.
+fn assigned(rest: &str) -> Option<String> {
+    let raw = rest.trim_start();
+    let Some(quote) = raw.chars().next().filter(|first| matches!(first, '"' | '\'')) else {
+        // A `#` after a space starts a comment. `URL=http://host/#top` keeps its `#`.
+        let comment = rest.match_indices('#').find(|(at, _)| rest[..*at].ends_with(char::is_whitespace));
+        let value = comment.map_or(rest, |(at, _)| &rest[..at]).trim();
+        return Some(value.strip_suffix(';').unwrap_or(value).trim_end().to_owned());
+    };
+    let mut value = String::new();
+    let mut chars = raw[1..].chars();
+    loop {
+        match chars.next()? {
+            // Whatever follows the closing quote, like `;` or a comment, is dropped.
+            end if end == quote => return Some(value),
+            '\\' if quote == '"' => match chars.next()? {
+                'n' | 'r' => return None,
+                't' => value.push('\t'),
+                same @ ('"' | '\\') => value.push(same),
+                // Any other escape, like `\d` in a regex, keeps its backslash.
+                other => value.extend(['\\', other]),
+            },
+            char => value.push(char),
+        }
+    }
+}
+
 fn form(state: &State, changing: Option<&str>) -> El {
     let fields = &state.fields;
     let named = changing.is_some() || !fields.env_name.text.trim().is_empty();
@@ -90,21 +118,25 @@ fn form(state: &State, changing: Option<&str>) -> El {
             |_, tx| tx.focus("env-value", false),
         )
         // A copied NAME=value line fills both.
-        .children(kit::paste("env-name", &fields.env_name, |state, text| match text.split_once('=') {
-            Some((name, value)) => {
-                state.fields.env_name.paste(name.trim());
-                state.fields.env_value.clear();
-                state.fields.env_value.paste(value.trim());
-            }
+        .children(kit::paste(state, "env-name", &fields.env_name, |state, text| match text.split_once('=') {
+            Some((name, value)) => match assigned(value) {
+                Some(value) => {
+                    let name = name.trim();
+                    state.fields.env_name.paste(name.strip_prefix("export ").unwrap_or(name).trim());
+                    state.fields.env_value.clear();
+                    state.fields.env_value.paste(&value);
+                }
+                None => state.say("Could not read that value. Paste the name and value separately", true),
+            },
             None => {
-                state.fields.env_name.paste(text);
+                state.fields.env_name.paste(text.trim());
             }
         })),
     };
     let hint = if changing.is_some() { "New value" } else { "Value" };
     let value =
         field("env-value", "Value", &fields.env_value, hint, false, |state| &mut state.fields.env_value, state.on_server(State::save_env))
-            .children(kit::paste("env-value", &fields.env_value, |state, text| {
+            .children(kit::paste(state, "env-value", &fields.env_value, |state, text| {
                 state.fields.env_value.paste(text);
             }));
     let buttons = row()
@@ -198,4 +230,26 @@ fn provider_status(provider: &Provider, now: i64) -> (String, Color) {
 
 fn account(state: &State, logo: &str, name: &str, detail: Option<El>, control: El) -> El {
     row().pl(12.0).items_center().child(kit::logo(state, logo, 28.0)).child(kit::entry(name, detail, control).grow(1.0).min_w(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assigned;
+
+    #[test]
+    fn a_copied_value_is_read_as_the_dashboard_reads_it() {
+        for (rest, value) in [
+            (r#""quoted value""#, Some("quoted value")),
+            ("' kept '; # note", Some(" kept ")),
+            (r#""a \"b\" \\ \d""#, Some(r#"a "b" \ \d"#)),
+            ("http://host/#top # note", Some("http://host/#top")),
+            (" plain; ", Some("plain")),
+            (" # note", Some("")),
+            ("a=b==", Some("a=b==")),
+            (r#""never closed"#, None),
+            (r#""two\nlines""#, None),
+        ] {
+            assert_eq!(assigned(rest).as_deref(), value, "{rest}");
+        }
+    }
 }

@@ -963,6 +963,11 @@ impl State {
         (self.server().id, self.server().sign_outs)
     }
 
+    /// Which form is open, and for which server. A paste can be answered after another one opens.
+    pub fn form_shown(&self) -> impl PartialEq + Clone + use<> {
+        (self.visit(), self.adding, self.env_form.clone())
+    }
+
     pub fn on_server<F: Fn(&mut Self) + 'static>(&self, action: F) -> impl Fn(&mut Self, &mut Tx) + use<F> {
         let visit = self.visit();
         move |state, _| {
@@ -1062,10 +1067,20 @@ impl State {
                     return;
                 }
                 let id = id.to_owned();
-                self.send(move |client| client.set_idle(&id, previous, minutes), |_, _| {});
+                self.send(move |client| client.set_idle(&id, previous, minutes), Self::settings_saved);
             }
-            (None, None) if settings.idle_minutes == displayed => self.call(Call::put("/settings", json!({ "idleMinutes": minutes }))),
+            (None, None) if settings.idle_minutes == displayed => {
+                self.request(Call::put("/settings", json!({ "idleMinutes": minutes })), Self::settings_saved);
+            }
             _ => {}
+        }
+    }
+
+    /// Shows what was saved before the next overview comes, so another click starts from it.
+    fn settings_saved(&mut self, answer: Value) {
+        let current = self.current;
+        if let (Some(overview), Ok(settings)) = (&mut self.servers[current].overview, serde_json::from_value(answer)) {
+            overview.settings = settings;
         }
     }
 
@@ -1339,6 +1354,15 @@ mod tests {
             state.sign_out();
             assert!(state.fields.password.text.is_empty() && !state.signing_in);
         });
+    }
+
+    #[test]
+    fn a_saved_sleep_timer_shows_before_the_next_overview() {
+        let mut state = State::new(None);
+        state.servers[0].overview = Some(Overview::default());
+        state.settings_saved(json!({ "providerIdleMinutes": { "boat": 35 } }));
+        let shown = state.overview().unwrap().settings.provider_idle_minutes.as_ref().unwrap();
+        assert_eq!(shown["boat"], 35);
     }
 
     #[test]

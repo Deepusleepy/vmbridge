@@ -353,6 +353,49 @@ fn open_counts_do_not_conflate_archived_idle_and_working_sessions() {
     assert_eq!(focus(&panel).as_deref(), Some("session-t2"));
 }
 
+fn answer_paste(panel: &mut Runtime<State>, copied: &str) {
+    let requests = panel.take_clipboard_read_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(panel.complete_clipboard_read(requests[0].id, rune::ClipboardContent::new(copied)));
+    settle(panel);
+}
+
+#[test]
+fn paste_buttons_keep_values_exact_and_refuse_what_the_field_would_change() {
+    let mut panel = sample(Tab::Secrets);
+    let typed = |panel: &Runtime<State>| (panel.state.fields.env_name.text.clone(), panel.state.fields.env_value.text.clone());
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    activate_all(&mut panel, &["env-add", "env-value-paste"]);
+    answer_paste(&mut panel, " spaced value \r\n");
+    assert_eq!(typed(&panel), pair("", " spaced value "));
+    activate(&mut panel, "env-name-paste");
+    answer_paste(&mut panel, "export TOKEN=\"a b\"\n");
+    assert_eq!(typed(&panel), pair("TOKEN", "a b"));
+    for copied in ["first\nsecond", " \n"] {
+        activate_all(&mut panel, &["env-cancel", "env-add", "env-value-paste"]);
+        answer_paste(&mut panel, copied);
+        assert_eq!(typed(&panel), pair("", ""));
+        assert!(panel.state.toast.is_some());
+    }
+}
+
+#[test]
+fn a_late_paste_does_not_fill_another_form() {
+    let mut panel = sample(Tab::Secrets);
+    activate_all(&mut panel, &["env-add", "env-value-paste", "env-cancel", "env-change-DATABASE_URL"]);
+    answer_paste(&mut panel, "secret");
+    assert!(panel.state.fields.env_value.text.is_empty());
+
+    activate(&mut panel, "env-value-paste");
+    update(&mut panel, |s, _| {
+        s.servers.push(crate::state::Server::new("https://other.example".into()));
+        s.show_server(1);
+        s.open_env_form(Some("DATABASE_URL".into()));
+    });
+    answer_paste(&mut panel, "secret");
+    assert!(panel.state.fields.env_value.text.is_empty());
+}
+
 #[test]
 fn usage_and_alerts_lead_to_their_controls_and_back() {
     let mut panel = sample(Tab::Vms);

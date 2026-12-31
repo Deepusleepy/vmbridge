@@ -79,7 +79,7 @@ fn password(state: &State, reason: Option<&str>) -> El {
         |state| &mut state.fields.password,
         state.on_server(State::sign_in),
     )
-    .children(kit::paste("password", &state.fields.password, |state, text| {
+    .children(kit::paste(state, "password", &state.fields.password, |state, text| {
         state.fields.password.paste(text);
     }));
     let label = if state.signing_in { "Signing in" } else { "Sign in" };
@@ -105,8 +105,8 @@ fn address(state: &State, title: &str, words: &str) -> El {
         |state| &mut state.fields.address,
         state.on_server(State::add_server),
     )
-    .children(kit::paste("address", &state.fields.address, |state, text| {
-        state.fields.address.paste(text);
+    .children(kit::paste(state, "address", &state.fields.address, |state, text| {
+        state.fields.address.paste(text.trim());
     }));
     let typed = !state.fields.address.text.trim().is_empty();
     let mut form = form(input, error, button("connect", "Connect", None, Look::Primary, typed, state.on_server(State::add_server)));

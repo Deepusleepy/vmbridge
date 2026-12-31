@@ -262,14 +262,25 @@ pub fn field(
     field.border(1.0, if bad { destructive() } else { field_edge() })
 }
 
-/// Fills an empty field from the clipboard with a click, for anyone who would rather not type.
-pub fn paste(key: &'static str, into: &TextEdit, put: impl Fn(&mut State, &str) + Copy + 'static) -> Option<El> {
+/// Fills an empty field from the clipboard with a click, for anyone who would rather not type. `put` gets the text as it
+/// was copied, spaces included.
+pub fn paste(state: &State, key: &'static str, into: &TextEdit, put: impl Fn(&mut State, &str) + Copy + 'static) -> Option<El> {
     into.text.is_empty().then(|| {
+        let form = state.form_shown();
         icon_button(format!("{key}-paste"), &icons::PASTE, "Paste", move |_: &mut State, tx: &mut Tx| {
+            let form = form.clone();
             tx.focus(key, false);
-            tx.read_clipboard(move |state: &mut State, content, _| match content.text().trim() {
-                "" => state.say("Nothing to paste", true),
-                text => put(state, text),
+            // macOS may ask before it answers.
+            tx.read_clipboard(move |state: &mut State, content, _| {
+                if state.form_shown() != form {
+                    return;
+                }
+                match content.text().trim_matches(['\r', '\n']) {
+                    text if text.trim().is_empty() => state.say("Nothing to paste", true),
+                    // The field would drop the line breaks and join the lines.
+                    text if text.contains(['\r', '\n']) => state.say("Only one line can be pasted here", true),
+                    text => put(state, text),
+                }
             });
         })
         .mr(1.0)
