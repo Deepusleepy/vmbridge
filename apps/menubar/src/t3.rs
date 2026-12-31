@@ -1,20 +1,25 @@
 //! Opens the T3 Code app on this Mac from a pairing link, which adds VM Bridge to it.
 
-use std::fmt::Write;
-
-use rune_objc::app_kit::NSWorkspace;
-use rune_objc::cf::NSString;
-use rune_objc::foundation::NSURL;
-
 /// False when no app takes the link, as T3 Code is not installed. Not `Tx::open_url`, which opens web pages only, nor the
 /// `open` command, whose arguments, and the link's one-time code with them, other programs can read.
+#[cfg(target_os = "macos")]
 pub fn open(pairing_url: &str) -> bool {
+    use rune_objc::{app_kit::NSWorkspace, cf::NSString, foundation::NSURL};
+
     let link = NSURL::with_string(&NSString::from_str(&pair_link(pairing_url)));
     link.is_some_and(|link| NSWorkspace::shared_workspace().open_url(&link))
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn open(_: &str) -> bool {
+    false
+}
+
 /// The same link as the dashboard's Connect button.
+#[cfg(any(target_os = "macos", test))]
 fn pair_link(pairing_url: &str) -> String {
+    use std::fmt::Write;
+
     let mut link = String::from("t3code://pair?pairingUrl=");
     for byte in pairing_url.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

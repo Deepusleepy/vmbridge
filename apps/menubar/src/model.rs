@@ -574,17 +574,35 @@ pub struct Notice {
 pub const UPDATE: &str = "update";
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(try_from = "LiveFields")]
 pub enum Live {
-    Overview {
-        overview: Box<Overview>,
-    },
-    Traffic {
-        event: Traffic,
-    },
+    Overview(Box<Overview>),
+    Traffic(Traffic),
     Notice(Notice),
-    #[serde(other)]
     Unknown,
+}
+
+#[derive(Deserialize)]
+struct LiveFields {
+    #[serde(rename = "type")]
+    kind: String,
+    overview: Option<Box<Overview>>,
+    event: Option<Traffic>,
+    #[serde(flatten)]
+    notice: Notice,
+}
+
+impl TryFrom<LiveFields> for Live {
+    type Error = &'static str;
+
+    fn try_from(fields: LiveFields) -> Result<Self, Self::Error> {
+        match fields.kind.as_str() {
+            "overview" => fields.overview.map(Self::Overview).ok_or("missing overview"),
+            "traffic" => fields.event.map(Self::Traffic).ok_or("missing traffic event"),
+            "notice" => Ok(Self::Notice(fields.notice)),
+            _ => Ok(Self::Unknown),
+        }
+    }
 }
 
 /// `GET /auth`, which needs no session.
@@ -613,6 +631,21 @@ pub struct PairingUrl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_messages_are_typed_even_when_the_discriminator_is_last() {
+        let read = serde_json::from_str::<Live>;
+        let message = r#"{"overview":{"vms":[{"id":"one"}]},"type":"overview"}"#;
+        assert!(matches!(read(message), Ok(Live::Overview(data)) if data.vm("one").is_some()));
+        let message = r#"{"event":{"id":3,"kind":"http","clientId":"mac"},"type":"traffic"}"#;
+        assert!(matches!(read(message), Ok(Live::Traffic(event)) if event.id == 3 && event.client_id.as_deref() == Some("mac")));
+        let message = r#"{"tag":"disk-one","title":"Low disk","type":"notice","newField":true}"#;
+        assert!(matches!(read(message), Ok(Live::Notice(n)) if n.tag == "disk-one" && n.title == "Low disk" && n.body.is_empty()));
+        assert!(matches!(read(r#"{"type":"future","data":[2]}"#), Ok(Live::Unknown)));
+        for invalid in [r#"{"type":"traffic"}"#, r#"{"type":"overview","event":{}}"#, r#"{"overview":{}}"#] {
+            assert!(read(invalid).is_err());
+        }
+    }
 
     #[test]
     fn reads_what_vm_bridge_sends_and_what_it_does_not_know() {
