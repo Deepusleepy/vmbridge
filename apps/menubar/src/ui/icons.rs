@@ -36,6 +36,10 @@ pub static OPEN: Icon = icon(
     "open",
     r##"<path d="M7 5h12v12M18.5 5.5 5 19" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"##,
 );
+pub static PASTE: Icon = icon(
+    "paste",
+    r##"<path d="M8 4.5C6.1 4.5 5 5.2 5 7.5V18C5 20.5 6 21.5 8.5 21.5H15.5C18 21.5 19 20.5 19 18V7.5C19 5.2 17.9 4.5 16 4.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9.5 2.5H14.5C15.3 2.5 16 3.2 16 4V5C16 5.8 15.3 6.5 14.5 6.5H9.5C8.7 6.5 8 5.8 8 5V4C8 3.2 8.7 2.5 9.5 2.5Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M8.5 11.5H15.5M8.5 16H13" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>"##,
+);
 pub static ADD: Icon = icon("add", r##"<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/>"##);
 pub static TRASH: Icon = icon(
     "trash",

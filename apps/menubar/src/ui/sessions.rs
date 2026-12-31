@@ -41,6 +41,7 @@ impl Entry {
 
 const SESSION_ROWS: &str = "session-rows";
 const ROW_GAP: f32 = 3.0;
+const INSET: f32 = 12.0;
 
 enum Row {
     Session(Entry),
@@ -62,9 +63,12 @@ fn rows(state: &State, entries: Vec<Row>, lists: &mut Lists, places: bool) -> El
                 let data = state.overview().unwrap();
                 session_row(state, data, &entry.get(data), now, places)
             }
-            Row::Recent(count) => {
-                col().key("group-Recent").pt(20.0 - ROW_GAP).pb(8.0 - ROW_GAP).child(kit::section_header("Recent", Some(total(*count))))
-            }
+            Row::Recent(count) => col()
+                .key("group-Recent")
+                .px(INSET)
+                .pt(16.0 - ROW_GAP)
+                .pb(4.0 - ROW_GAP)
+                .child(kit::section_header("Recent", Some(total(*count)))),
         },
     )
 }
@@ -85,7 +89,7 @@ pub(super) fn on_vm(state: &State, data: &Overview, index: usize, lists: &mut Li
         })
         .collect();
     if entries.is_empty() {
-        return kit::empty("No sessions");
+        return kit::nothing("No sessions");
     }
     lists.eager |= state.detail_tab_order && has_links;
     let content = rows(state, entries, lists, false);
@@ -104,7 +108,7 @@ pub(super) fn list(state: &State, overview: &Overview, lists: &mut Lists) -> El 
         }
     }
     if entries.is_empty() {
-        return kit::empty("No sessions yet");
+        return kit::empty("No sessions yet", None);
     }
     entries.sort_by_key(|(order, _)| *order);
     let recent = entries.len() - active;
@@ -113,12 +117,12 @@ pub(super) fn list(state: &State, overview: &Overview, lists: &mut Lists) -> El 
         entries.insert(active, Row::Recent(recent));
     }
     let (title, count) = if active == 0 { ("Recent", recent) } else { ("Active", active) };
-    let idle = (active == 0).then(|| kit::empty("Nothing is running"));
-    col().gap(20.0).children(idle).child(kit::section(
-        title,
-        Some(total(count)),
-        rows(state, entries, lists, true).key(SESSION_ROWS).directional_focus(),
-    ))
+    let idle = (active == 0).then(|| kit::empty("Nothing is running", None));
+    col()
+        .gap(4.0)
+        .children(idle)
+        .child(kit::section_header(title, Some(total(count))).px(INSET))
+        .child(rows(state, entries, lists, true).key(SESSION_ROWS).directional_focus())
 }
 
 pub(super) fn rank(state: SessionState) -> u8 {
@@ -178,14 +182,11 @@ fn session_row(state: &State, overview: &Overview, session: &Session, now: i64, 
     let info = col().grow(1.0).min_w(0.0).gap(3.0).child(say(session.title, STRONG, kit::foreground()).max_lines(2)).child(caption);
     let status = session.activity.state;
     let time = session.activity.since.map(|at| if status.ongoing() { lasted(now - at) } else { ended(at, now) });
-    let activity = activity(session.activity, now, time.as_deref());
-    let tail = match session.pull_request {
-        Some(pull) => col().items_end().gap(3.0).child(activity).child(pull_request(state, session.id, pull)),
-        None => activity,
-    };
+    let (activity, time_left) = activity(session.activity, now, time.as_deref(), session.pull_request.is_some());
+    let tail = kit::trailing(activity, session.pull_request.map(|pull| pull_request(state, session.id, pull)).or(time_left));
     let card = row()
         .key(format!("session-{}", session.id))
-        .px(9.0)
+        .px(INSET)
         .py(10.0)
         .gap(12.0)
         .items_center()
@@ -209,7 +210,7 @@ fn session_row(state: &State, overview: &Overview, session: &Session, now: i64, 
     card.role("button")
         .label(label)
         .focusable(true)
-        .focus_ring(2.0, 0.0, kit::primary().alpha(0.5))
+        .focus_ring(2.0, 0.0, kit::primary())
         .cursor(Cursor::Pointer)
         .hover_fill(kit::muted())
         .on_press(move |state: &mut State, tx: &mut Tx| {
@@ -223,23 +224,27 @@ fn session_row(state: &State, overview: &Overview, session: &Session, now: i64, 
         })
 }
 
-fn activity(activity: Activity, now: i64, time: Option<&str>) -> El {
+/// What a session is doing, and how long for when that goes on the line below: a pull request takes that line.
+fn activity(activity: Activity, now: i64, time: Option<&str>, one_line: bool) -> (El, Option<El>) {
     let Activity { state, since } = activity;
     let (full, image, _) = kit::session_state(state);
     if state == SessionState::Done
         && since.is_some_and(|at| now - at >= DONE_MS)
         && let Some(time) = time
     {
-        return say(time, SMALL, kit::muted_text());
+        return (say(time, SMALL, kit::muted_text()), None);
     }
     let color = status_color(state);
-    row()
+    let time = time.map(|t| say(t, kit::SMALL, kit::muted_text()));
+    let (beside, below) = if one_line { (time, None) } else { (None, time) };
+    let status = row()
         .gap(5.0)
         .items_center()
         .help(full)
         .children((state.needs_you() || state == SessionState::Failed).then(|| glyph(image, 14.0, color)))
         .child(say(short_status(state), if state.needs_you() { SMALL_STRONG } else { SMALL }, color))
-        .children(time.map(|t| say(t, kit::NUMBERS, kit::muted_text())))
+        .children(beside);
+    (status, below)
 }
 
 fn pull_request(state: &State, session: &str, pull: &PullRequest) -> El {
@@ -255,12 +260,13 @@ fn pull_request(state: &State, session: &str, pull: &PullRequest) -> El {
         .key(format!("pull-{session}"))
         .role("link")
         .label(format!("{label} pull request #{}", pull.number))
-        .h(24.0)
+        .h(32.0)
+        .my(-8.0)
         .gap(4.0)
         .items_center()
         .radius(4.0)
         .focusable(true)
-        .focus_ring(2.0, 1.0, kit::primary().alpha(0.5))
+        .focus_ring(2.0, 1.0, kit::primary())
         .cursor(Cursor::Pointer)
         .on_press(move |state: &mut State, tx: &mut Tx| {
             if state.visit() != visit {

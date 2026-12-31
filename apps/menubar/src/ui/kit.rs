@@ -14,9 +14,11 @@ use crate::state::State;
 thread_local! {
     static REDUCE_TRANSPARENCY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MORE_CONTRAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub fn appearance(dark: bool, reduced: bool) {
+pub fn appearance(dark: bool, reduced: bool, more_contrast: bool) {
+    MORE_CONTRAST.set(more_contrast);
     REDUCE_TRANSPARENCY.set(reduced);
     DARK.set(dark);
 }
@@ -32,10 +34,14 @@ pub fn foreground() -> Color {
     adaptive(0x17181c, 0xf7f8fb)
 }
 pub fn muted_text() -> Color {
-    adaptive(0x474b55, 0xc6c9d2)
+    if MORE_CONTRAST.get() { adaptive(0x2a2d34, 0xe6e8ee) } else { adaptive(0x474b55, 0xc6c9d2) }
 }
 pub fn faint() -> Color {
-    adaptive(0x595f6a, 0xb2b6c0)
+    if MORE_CONTRAST.get() { muted_text() } else { adaptive(0x595f6a, 0xb2b6c0) }
+}
+/// The example in an empty field, dimmer than anything typed.
+fn hint_text() -> Color {
+    if MORE_CONTRAST.get() { faint() } else { adaptive(0x5f6570, 0x9a9fab) }
 }
 pub fn card() -> Color {
     Color::WHITE.alpha(if DARK.get() { 0.07 } else { 0.46 })
@@ -45,11 +51,17 @@ pub fn glass(view: El, radius: f32, fallback: Color) -> El {
     if REDUCE_TRANSPARENCY.get() { surface } else { surface.system_material(SystemMaterial::Glass) }
 }
 
+/// A hairline around a surface. Glass draws its own edge, and solid fills have none.
+pub fn edged(view: El) -> El {
+    if REDUCE_TRANSPARENCY.get() || MORE_CONTRAST.get() { view.border(1.0, line()) } else { view }
+}
+
 pub fn floating(view: El, radius: f32) -> El {
-    let surface = glass(view, radius, adaptive(0xf9f9fb, 0x303136)).shadow(3.0, 12.0, Color::BLACK.alpha(0.16));
+    let surface = glass(view, radius, adaptive(0xffffff, 0x34363d));
     if REDUCE_TRANSPARENCY.get() {
-        return surface;
+        return edged(surface).shadow(6.0, 24.0, Color::BLACK.alpha(if DARK.get() { 0.45 } else { 0.18 }));
     }
+    let surface = surface.shadow(3.0, 12.0, Color::BLACK.alpha(0.16));
     surface.backdrop_blur(18.0).child(
         el().key("surface-tint")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -66,10 +78,10 @@ pub fn glass_field(input: El) -> El {
 }
 
 pub fn inset() -> Color {
-    if DARK.get() { Color::BLACK.alpha(0.22) } else { Color::WHITE.alpha(0.62) }
+    if DARK.get() { Color::BLACK.alpha(0.26) } else { Color::BLACK.alpha(0.055) }
 }
 pub fn primary() -> Color {
-    adaptive(0x0061cf, 0x73baff)
+    adaptive(0x005bc4, 0x73baff)
 }
 pub fn accent() -> Color {
     foreground().alpha(0.09)
@@ -78,10 +90,15 @@ pub fn muted() -> Color {
     foreground().alpha(0.06)
 }
 pub fn line() -> Color {
-    foreground().alpha(0.11)
+    foreground().alpha(if MORE_CONTRAST.get() { 0.6 } else { 0.11 })
 }
-pub fn input_line() -> Color {
-    foreground().alpha(0.18)
+/// Around a text field, plain enough to show where to click.
+fn field_edge() -> Color {
+    if MORE_CONTRAST.get() { line() } else { adaptive(0x8b909b, 0x7d818c) }
+}
+/// A switch that is off, still plain to see against its card.
+fn switch_off() -> Color {
+    adaptive(0x82868f, 0x82868f)
 }
 pub fn destructive() -> Color {
     adaptive(0xbb2529, 0xff8884)
@@ -102,8 +119,6 @@ pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0);
 pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 pub const SMALL_STRONG: TextStyle = TextStyle::new(12.0, 550.0).lh(16.0);
 pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).mono();
-/// Numbers that change in place keep their width.
-pub const NUMBERS: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
 
 pub fn say(words: impl rune::IntoTextStr, style: TextStyle, color: Color) -> El {
     text(words).font(style).color(color)
@@ -136,14 +151,17 @@ pub fn button<M>(
         Look::Primary => (primary(), adaptive(0x0054b8, 0x8cc7ff), adaptive(0xffffff, 0x091b33)),
         Look::Secondary => (accent(), foreground().alpha(0.14), foreground()),
         Look::Ghost => (Color::TRANSPARENT, accent(), foreground()),
-        Look::Destructive => (destructive().alpha(0.12), destructive().alpha(0.19), destructive()),
+        Look::Destructive => (accent(), destructive().alpha(0.16), destructive()),
         Look::ConfirmDestructive => (Color::srgb(0xc32d32), Color::srgb(0xb11f26), Color::WHITE),
     };
-    let mut button = row().key(key).role("button").label(label).h(30.0).px(12.0).gap(6.0).center().radius(17.0).fill(fill).focus_ring(
+    let mut button = row().key(key).role("button").label(label).h(32.0).px(12.0).gap(6.0).center().radius(17.0).fill(fill).focus_ring(
         2.0,
         1.0,
-        primary().alpha(0.5),
+        primary(),
     );
+    if MORE_CONTRAST.get() && !matches!(look, Look::Ghost) {
+        button = button.border(1.0, line());
+    }
     if let Some(image) = image {
         button = button.child(glyph(image, 15.0, color));
     }
@@ -166,11 +184,11 @@ pub fn scroll_bar() -> ScrollBarStyle {
 }
 
 pub fn icon_button<M>(key: impl rune::IntoMemoKey, image: &'static Icon, label: &str, press: impl rune::IntoPressHandler<M>) -> El {
-    icon_control(key, label, press).focus_ring(2.0, 0.0, primary().alpha(0.5)).child(glyph(image, 16.0, muted_text()))
+    icon_control(key, label, press).focus_ring(2.0, 0.0, primary()).child(glyph(image, 16.0, muted_text()))
 }
 
 pub fn toolbar_button<M>(key: &'static str, image: &'static Icon, label: &str, press: impl rune::IntoPressHandler<M>) -> El {
-    glass(icon_control(key, label, press), 16.0, card()).focus_ring(2.0, 0.0, primary().alpha(0.6)).child(glyph(image, 18.0, foreground()))
+    edged(glass(icon_control(key, label, press), 16.0, card())).focus_ring(2.0, 0.0, primary()).child(glyph(image, 18.0, foreground()))
 }
 
 fn icon_control<M>(key: impl rune::IntoMemoKey, label: &str, press: impl rune::IntoPressHandler<M>) -> El {
@@ -189,17 +207,17 @@ fn icon_control<M>(key: impl rune::IntoMemoKey, label: &str, press: impl rune::I
 }
 
 fn switch(key: &'static str, label: &str, on: bool, flip: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let knob = el().key(format!("{key}-knob")).size(14.0, 14.0).radius(7.0).fill(Color::WHITE).absolute(if on { 16.0 } else { 2.0 }, 2.0);
+    let knob = el().key(format!("{key}-knob")).size(20.0, 20.0).radius(10.0).fill(Color::WHITE).absolute(if on { 18.0 } else { 2.0 }, 2.0);
     el().key(key)
         .role("switch")
         .label(label)
         .checked(on)
         .focusable(true)
-        .focus_ring(2.0, 1.0, primary().alpha(0.5))
+        .focus_ring(2.0, 1.0, primary())
         .cursor(Cursor::Pointer)
-        .size(32.0, 18.0)
-        .radius(9.0)
-        .fill(if on { primary() } else { input_line() })
+        .size(40.0, 24.0)
+        .radius(12.0)
+        .fill(if on { primary() } else { switch_off() })
         .motion(motion::MORPH)
         .press_scale(0.97)
         .on_press(flip)
@@ -219,25 +237,43 @@ pub fn field(
     let input = text_input(value, BODY)
         .key(key)
         .label(label)
-        .placeholder(hint, muted_text())
+        .placeholder(hint, hint_text())
         .color(foreground())
         .caret(foreground(), primary().alpha(0.4))
         .single_line()
-        .w_full()
+        // The padding is the input's own, so a click anywhere in the box lands in it.
+        .px(12.0)
+        .py(8.0)
+        .grow(1.0)
+        .min_w(0.0)
         .on_edit(edit)
         // On the input itself: Rune ignores it on the box around one.
         .on_submit(submit);
     let field = row()
         .key(format!("{key}-field"))
         .h(34.0)
-        .px(12.0)
         .items_center()
         .radius(12.0)
         .continuous_corners()
-        .fill(inset())
-        .focus_ring_for(key, 2.0, 1.0, primary().alpha(0.7))
+        // Grey on a light page would look switched off.
+        .fill(if DARK.get() { inset() } else { Color::WHITE })
+        .focus_ring_for(key, 2.0, 1.0, primary())
         .child(input);
-    if bad { field.border(1.0, destructive()) } else { field }
+    field.border(1.0, if bad { destructive() } else { field_edge() })
+}
+
+/// Fills an empty field from the clipboard with a click, for anyone who would rather not type.
+pub fn paste(key: &'static str, into: &TextEdit, put: impl Fn(&mut State, &str) + Copy + 'static) -> Option<El> {
+    into.text.is_empty().then(|| {
+        icon_button(format!("{key}-paste"), &icons::PASTE, "Paste", move |_: &mut State, tx: &mut Tx| {
+            tx.focus(key, false);
+            tx.read_clipboard(move |state: &mut State, content, _| match content.text().trim() {
+                "" => state.say("Nothing to paste", true),
+                text => put(state, text),
+            });
+        })
+        .mr(1.0)
+    })
 }
 
 pub fn budget_color(level: BudgetLevel) -> Color {
@@ -260,17 +296,32 @@ pub fn pill() -> El {
     row().h(20.0).px(8.0).gap(6.0).center().radius(10.0).fill(muted())
 }
 
+/// The two lines at the right of a list's row, level with the two on its left.
+pub fn trailing(first: El, second: Option<El>) -> El {
+    col().items_end().gap(3.0).child(row().h(18.0).items_center().child(first)).child(row().h(16.0).items_center().children(second))
+}
+
 /// A titled group. The title sits outside the card, as on the dashboard's pages.
 pub fn section(title: &str, trailing: Option<El>, content: El) -> El {
     col().gap(8.0).child(section_header(title, trailing)).child(content)
 }
 
 pub fn section_header(title: &str, trailing: Option<El>) -> El {
-    let mut head = row().min_h(20.0).items_center().child(say(title, SMALL_STRONG, muted_text())).child(spacer());
+    let mut head = row().min_h(20.0).items_center().child(say(title, SMALL_STRONG, muted_text()).role("heading")).child(spacer());
     if let Some(trailing) = trailing {
         head = head.child(trailing);
     }
     head
+}
+
+/// One bordered box, for content that is not rows.
+pub fn boxed(content: El) -> El {
+    col().padding(12.0).radius(10.0).fill(card()).border(1.0, line()).child(content)
+}
+
+/// What a group says when it holds nothing.
+pub fn nothing(words: &str) -> El {
+    rows([row().h(44.0).px(12.0).items_center().child(say(words, BODY, muted_text()))])
 }
 
 /// Rows in one bordered box, split by lines.
@@ -313,9 +364,9 @@ pub fn entry(title: impl rune::IntoTextStr, detail: Option<El>, control: El) -> 
 }
 
 /// Something others may see on a shared screen, such as an email address: hidden until it is pressed, as in the dashboard.
-pub fn private(state: &State, value: &str) -> El {
+pub fn private(state: &State, owner: &str, value: &str) -> El {
     let shown = state.revealed.contains(value);
-    let label = if shown { "Hide" } else { "Show" };
+    let label = format!("{} {owner} account", if shown { "Hide" } else { "Show" });
     // Comes into focus, as the dashboard's unblurs.
     let words = say(if shown { value } else { "••••••••" }, SMALL, muted_text())
         .key(if shown { "shown" } else { "hidden" })
@@ -324,14 +375,16 @@ pub fn private(state: &State, value: &str) -> El {
     let value = value.to_owned();
     row()
         .role("button")
-        .label(label)
+        .label(&label)
         .help(label)
         .shrink()
-        .h(24.0)
+        // Easier to hit than its line is tall, without making the line taller.
+        .h(32.0)
+        .my(-8.0)
         .items_center()
         .radius(4.0)
         .focusable(true)
-        .focus_ring(2.0, 1.0, primary().alpha(0.5))
+        .focus_ring(2.0, 1.0, primary())
         .cursor(Cursor::Pointer)
         .on_press(move |state: &mut State| {
             if !state.revealed.remove(&value) {
@@ -341,8 +394,9 @@ pub fn private(state: &State, value: &str) -> El {
         .child(words)
 }
 
-pub fn empty(words: &str) -> El {
-    row().py(28.0).px(16.0).center().child(say(words, BODY, muted_text()).wrap().align(rune::Align::Center))
+pub fn empty(words: &str, detail: Option<&str>) -> El {
+    let detail = detail.map(|detail| say(detail, SMALL, muted_text()).wrap().align(rune::Align::Center));
+    col().py(28.0).px(16.0).gap(3.0).items_center().child(say(words, STRONG, foreground())).children(detail)
 }
 
 pub fn message(image: &'static Icon, color: Color) -> El {
@@ -363,7 +417,7 @@ pub fn meter(label: &str, value: String, share: f32, high: bool) -> El {
     } else {
         success()
     };
-    let value = moves::reading(&format!("meter-{label}"), &value, MONO, foreground());
+    let value = moves::reading(&format!("meter-{label}"), &value, SMALL, foreground());
     let words = row().justify_between().items_center().child(say(label, BODY, muted_text())).child(value);
     let bar = el().h(4.0).w_full().radius(2.0).fill(accent()).child(moves::fill(el().h(4.0).w_frac(share).radius(2.0).fill(color)));
     col().gap(6.0).child(words).child(bar)
@@ -470,9 +524,9 @@ fn tint(name: &str) -> Color {
         "cyan" => adaptive(0x155e75, 0x22d3ee),
         "sky" => adaptive(0x075985, 0x38bdf8),
         "blue" => adaptive(0x1e40af, 0x60a5fa),
-        "indigo" => adaptive(0x3730a3, 0x818cf8),
-        "violet" => adaptive(0x5b21b6, 0xa78bfa),
-        "purple" => adaptive(0x6b21a8, 0xc084fc),
+        "indigo" => adaptive(0x3730a3, 0xa5b4fc),
+        "violet" => adaptive(0x5b21b6, 0xc4b5fd),
+        "purple" => adaptive(0x6b21a8, 0xd8b4fe),
         "fuchsia" => adaptive(0x86198f, 0xe879f9),
         "pink" => adaptive(0x9d174d, 0xf472b6),
         "rose" => adaptive(0x9f1239, 0xfb7185),
@@ -485,7 +539,7 @@ pub fn vm_state(state: VmState, existing: bool) -> (&'static str, Color, Color) 
         VmState::Provisioning if !existing => ("Creating", primary(), primary()),
         VmState::Provisioning | VmState::Starting => ("Starting", primary(), primary()),
         VmState::Ready => ("Online", success(), success()),
-        VmState::Busy => ("Working", warning(), warning()),
+        VmState::Busy => ("Working", primary(), primary()),
         VmState::Sleeping => ("Asleep", faint(), muted_text()),
         VmState::Error => ("Error", destructive(), destructive()),
         VmState::Gone | VmState::Unknown => ("Gone", faint(), muted_text()),

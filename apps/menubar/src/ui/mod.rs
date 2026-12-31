@@ -21,13 +21,17 @@ use rune_kit::ScrollBar;
 
 use crate::alerts::{Goes, Highlight};
 use crate::format::count;
-use crate::state::{Menu, ReturnTo, State, Status, Tab};
+use crate::state::{Menu, Pager, ReturnTo, State, Status, Tab};
 use kit::{BODY, Look, SMALL, SMALL_STRONG, STRONG, button, glyph, icon_button, say};
 
 /// The width never changes. The height is the most the panel takes until it knows its screen: it is as tall as its page.
 pub const SIZE: (f32, f32) = (400.0, 620.0);
-/// Room for an open menu or a question over a short page.
-const MIN_HEIGHT: f32 = 360.0;
+/// The least a page takes, so a list of one VM does not leave the panel mostly empty.
+const MIN_HEIGHT: f32 = 240.0;
+/// Room for an open menu or a question over a short page, and for the pages before there is anything to list.
+const ROOMY_HEIGHT: f32 = 390.0;
+/// The bar that scrolls a page with clicks.
+const PAGER_HEIGHT: f32 = 40.0;
 pub const RADIUS: f32 = 22.0;
 pub const MATERIAL_LIMIT: usize = 6;
 
@@ -44,7 +48,7 @@ pub fn tab_key(tab: Tab) -> &'static str {
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
-    kit::appearance(cx.system_dark(), cx.system_reduced_transparency());
+    kit::appearance(cx.system_dark(), cx.system_reduced_transparency(), cx.system_increased_contrast());
     cx.reduced_motion(cx.system_reduced_motion());
     let now = cx.unix_ms();
     let mut lists = Lists { now, eager: cx.a11y_active() || cx.system_screen_reader(), windowed: false };
@@ -62,11 +66,12 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     // Enter presses what has the focus, as Space does.
     cx.press_on_return();
 
-    let mut panel = kit::glass(col(), RADIUS, kit::background())
+    let roomy = !ready || state.menu.is_some() || state.confirm.is_some();
+    let mut panel = kit::edged(kit::glass(col(), RADIUS, kit::background()))
         .key("panel")
         .frame_motion(moves::ease())
         .w_full()
-        .min_h(MIN_HEIGHT.min(state.room))
+        .min_h(if roomy { ROOMY_HEIGHT } else { MIN_HEIGHT }.min(state.room))
         .max_h(state.room)
         .clip_rounded(RADIUS)
         .directional_focus()
@@ -89,7 +94,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         } else {
             content = content.child(navigation::admin_header(state));
         }
-        panel = panel.child(content.child(page(state, &mut lists)).child(spacer()));
+        let paged = pager(state, page_key(state.tab));
+        panel = panel.child(content.child(page(state, &mut lists)).children(paged).child(spacer()));
     }
     if lists.windowed && state.vm.is_none() {
         let selection_boundary = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).keeps_text_selection().a11y_hidden();
@@ -234,28 +240,75 @@ fn page(state: &State, lists: &mut Lists) -> El {
     };
     // Highlights stay on the first page: elsewhere they would push down what someone came for.
     let highlights = (state.tab == Tab::Vms).then(|| notices(state, now)).flatten();
-    let mut page = scroller(key, col().gap(8.0).children(highlights).child(content.key("page-content")));
-    if matches!(state.tab, Tab::Vms | Tab::Sessions) {
-        let tab = state.tab;
-        page = page.on_scroll_offset_state(move |state: &mut State, at, tx| {
-            tx.live_only();
-            if tab == Tab::Vms {
-                state.list_at = Some(at.offset[1]);
-            } else {
-                state.sessions_at = at.offset[1];
-            }
-        });
+    let page = scroller(key, col().gap(8.0).children(highlights).child(content.key("page-content")));
+    moves::reveal(paged(page, Some(state.tab)).scroll_bar_styled(kit::scroll_bar()))
+}
+
+fn page_key(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Vms => "vms-page",
+        Tab::Sessions => "sessions-page",
+        Tab::Secrets => "secrets-page",
+        Tab::Devices => "devices-page",
+        Tab::Settings => "settings-page",
     }
-    moves::reveal(page.scroll_bar_styled(kit::scroll_bar()))
+}
+
+/// Keeps up with how far a page is scrolled, for its `pager` and to come back to a list where it was.
+fn paged(page: El, tab: Option<Tab>) -> El {
+    page.on_scroll_offset_state(move |state: &mut State, at, tx| {
+        let (offset, max) = (at.offset[1], at.max[1]);
+        match tab {
+            Some(Tab::Vms) => state.list_at = Some(offset),
+            Some(Tab::Sessions) => state.sessions_at = offset,
+            _ => {}
+        }
+        // The pager takes room of its own, which must not be why it is needed.
+        let taken = if state.pager.is_some() { PAGER_HEIGHT } else { 0.0 };
+        let pager = (max > taken + 0.5).then_some(Pager { up: offset > 0.5, down: offset < max - 0.5 });
+        if state.pager == pager {
+            tx.live_only();
+        }
+        state.pager = pager;
+    })
+}
+
+/// Scrolls a page that does not fit with clicks alone, for anyone without a wheel or trackpad to scroll with.
+fn pager(state: &State, page: &'static str) -> Option<El> {
+    let Pager { up, down } = state.pager?;
+    let step = |key, image, label: &str, pages: i32, on: bool| {
+        let button = row().key(key).role("button").label(label).h(32.0).flex_basis(0.0).grow(1.0).center().radius(16.0).child(glyph(
+            image,
+            18.0,
+            if on { kit::foreground() } else { kit::muted_text() },
+        ));
+        if !on {
+            return button.disabled(true).opacity(0.4);
+        }
+        button
+            .fill(kit::muted())
+            .focusable(true)
+            // Tab already scrolls to whatever it reaches, so these are no extra stops on its way.
+            .tab_index(-1)
+            .focus_ring(2.0, 0.0, kit::primary())
+            .cursor(Cursor::Pointer)
+            .hover_fill(kit::accent())
+            .press_scale(0.98)
+            .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_page(page, pages))
+    };
+    let bar = row().key("pager").h(PAGER_HEIGHT).px(14.0).gap(8.0).items_center();
+    Some(bar.child(step("page-up", &icons::UP, "Scroll up", -1, up)).child(step("page-down", &icons::DOWN, "Scroll down", 1, down)))
 }
 
 /// The scrolling body of a page, under the tabs: as tall as its content, or what is left of the panel.
 fn scroller(key: &str, content: El) -> El {
-    col().key(format!("{key}-page")).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(if matches!(key, "vms" | "sessions") {
-        content.px(10.0).py(5.0)
-    } else {
-        content.px(16.0).pt(10.0).pb(16.0)
-    })
+    col()
+        .key(format!("{key}-page"))
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(16.0)
+        .child(if matches!(key, "vms" | "sessions") { content.px(10.0).py(5.0) } else { content.px(16.0).pt(10.0).pb(16.0) })
 }
 
 /// What needs attention, most of it one press from where to deal with it.
@@ -275,7 +328,7 @@ fn notices(state: &State, now: i64) -> Option<El> {
         moves::reveal(surface.key(format!("notice-{tag}"))).child(words).child(icon_button(
             format!("dismiss-{tag}"),
             &icons::CLOSE,
-            "Dismiss",
+            &format!("Dismiss {}", notice.title),
             move |state: &mut State, tx: &mut Tx| {
                 tx.motion_curve(moves::ease());
                 state.dismiss(&tag);
@@ -322,7 +375,8 @@ fn highlight(state: &State, line: Highlight) -> El {
 
 fn menu_card(state: &State, menu: Menu, now: i64) -> El {
     let item = |key: String, before: Option<El>, label: &str, detail: Option<&str>, on: bool| {
-        let mut item = row().key(key).role("menuitem").label(label).h(27.0).px(8.0).gap(8.0).items_center().radius(10.0).children(before);
+        let spoken = detail.map_or(label.to_owned(), |detail| format!("{label} {detail}"));
+        let mut item = row().key(key).role("menuitem").label(spoken).h(32.0).px(8.0).gap(8.0).items_center().radius(10.0).children(before);
         item = item.help(label).child(say(label, BODY, kit::foreground()).grow(1.0).min_w(0.0).truncate());
         if let Some(detail) = detail {
             item = item.child(say(detail, SMALL, kit::muted_text()));
@@ -354,7 +408,7 @@ fn menu_card(state: &State, menu: Menu, now: i64) -> El {
         Menu::Alerts => {
             let lines = state.server().highlights(now);
             if lines.is_empty() {
-                items = items.child(kit::empty("No alerts"))
+                items = items.child(kit::empty("No alerts", None))
             } else {
                 alert_title = Some(count(lines.len(), "alert"));
             }
@@ -365,7 +419,8 @@ fn menu_card(state: &State, menu: Menu, now: i64) -> El {
                 let entry = highlight(state, line);
                 items = items.child(if index == 0 { entry.autofocus() } else { entry });
             }
-            moves::fade(card.w(314.0)).anchored_fit("alerts", Side::Bottom, Align::End, 4.0).anchored_in("panel")
+            // Too wide to end under the bell without covering the other side of the header: it ends under the last button.
+            moves::fade(card.w(314.0)).anchored_fit("dashboard", Side::Bottom, Align::End, 4.0).anchored_in("panel")
         }
         Menu::Servers => {
             let secondary =
@@ -464,12 +519,14 @@ fn menu_card(state: &State, menu: Menu, now: i64) -> El {
         Menu::NewVm => "New VM",
         Menu::DefaultProvider => "Default provider",
     };
+    // Shorter than its button, which is made to be easy to hit.
     let heading = row()
+        .h(24.0)
         .pl(8.0)
         .items_center()
         .child(say(title, SMALL_STRONG, kit::muted_text()))
         .child(spacer())
-        .child(icon_button("close-menu", &icons::CLOSE, "Close", |s: &mut State| s.menu = None).size(24.0, 24.0).radius(12.0));
+        .child(icon_button("close-menu", &icons::CLOSE, "Close", |s: &mut State| s.menu = None));
     card.child(heading).child(items.scroll_bar_styled(kit::scroll_bar()))
 }
 
@@ -482,7 +539,7 @@ fn confirm_card(title: &str, words: &str, action: &str) -> El {
         .min_h(0.0)
         .gap(8.0)
         .scroll(ScrollSpec::default())
-        .child(say(title, kit::TITLE, kit::foreground()).wrap().align(Align::Center))
+        .child(say(title, kit::TITLE, kit::foreground()).role("heading").wrap().align(Align::Center))
         .child(say(words, BODY, kit::muted_text()).wrap().align(Align::Center));
     let card = kit::floating(col(), 18.0)
         .key("confirm")
@@ -517,7 +574,7 @@ fn toast_card(words: &str, bad: bool) -> El {
     let card = kit::floating(row(), 16.0)
         // Another message comes in as one, instead of changing the words of the last.
         .key(format!("toast-{words}"))
-        .role("status")
+        .role(if bad { "alert" } else { "status" })
         .max_w(360.0)
         .px(12.0)
         .py(9.0)
@@ -606,7 +663,8 @@ mod tests {
             panel.elements().iter().any(|part| [&part.text, &part.label].into_iter().flatten().any(|text| text.contains("dev@example.com")))
         };
         assert!(!shown(&mut panel));
-        let hidden = panel.elements().into_iter().find(|part| part.label.as_deref() == Some("Show")).unwrap();
+        let hidden =
+            panel.elements().into_iter().find(|part| part.label.as_deref().is_some_and(|label| label.starts_with("Show "))).unwrap();
         let [x, y, w, h] = hidden.rect;
         panel.pointer_down(x + w / 2.0, y + h / 2.0);
         panel.pointer_up(x + w / 2.0, y + h / 2.0);

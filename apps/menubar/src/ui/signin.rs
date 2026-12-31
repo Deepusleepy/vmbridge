@@ -28,7 +28,7 @@ pub fn view(state: &State) -> El {
                 row()
                     .gap(8.0)
                     .justify_center()
-                    .child(button("remove", "Remove", None, Look::Secondary, true, state.on_server(State::remove_server)))
+                    .child(button("remove", "Remove", None, Look::Secondary, true, state.on_server(State::ask_to_remove_server)))
                     .child(button("retry", "Try again", None, Look::Primary, true, |state: &mut State| state.retry())),
             ),
         }
@@ -78,7 +78,10 @@ fn password(state: &State, reason: Option<&str>) -> El {
         reason.is_some(),
         |state| &mut state.fields.password,
         state.on_server(State::sign_in),
-    );
+    )
+    .children(kit::paste("password", &state.fields.password, |state, text| {
+        state.fields.password.paste(text);
+    }));
     let label = if state.signing_in { "Signing in" } else { "Sign in" };
     let mut form =
         form(input, reason, button("sign-in", label, None, Look::Primary, typed && !state.signing_in, state.on_server(State::sign_in)));
@@ -86,7 +89,7 @@ fn password(state: &State, reason: Option<&str>) -> El {
         form = form.child(say("This connection is not encrypted.", SMALL, kit::warning()).align(rune::Align::Center));
     }
     if !server.local() {
-        form = form.child(button("remove", "Remove", None, Look::Ghost, true, state.on_server(State::remove_server)));
+        form = form.child(button("remove", "Remove", None, Look::Ghost, true, state.on_server(State::ask_to_remove_server)));
     }
     screen(state, "Sign in to VM Bridge", Some("Your password is saved in Keychain.")).child(form)
 }
@@ -101,7 +104,10 @@ fn address(state: &State, title: &str, words: &str) -> El {
         error.is_some(),
         |state| &mut state.fields.address,
         state.on_server(State::add_server),
-    );
+    )
+    .children(kit::paste("address", &state.fields.address, |state, text| {
+        state.fields.address.paste(text);
+    }));
     let typed = !state.fields.address.text.trim().is_empty();
     let mut form = form(input, error, button("connect", "Connect", None, Look::Primary, typed, state.on_server(State::add_server)));
     if state.adding {

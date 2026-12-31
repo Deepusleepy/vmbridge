@@ -18,7 +18,7 @@ pub fn back_label(state: &State) -> &'static str {
 }
 
 pub fn back_button(key: &'static str, label: &'static str) -> El {
-    kit::glass(row(), 16.0, kit::card())
+    kit::edged(kit::glass(row(), 16.0, kit::card()))
         .key(key)
         .role("button")
         .label(format!("Back to {label}"))
@@ -41,7 +41,7 @@ fn switcher(description: &str) -> El {
     row()
         .key("servers")
         .role("button")
-        .label(format!("Switch deployment · {description}"))
+        .label(format!("{description} · Switch deployment"))
         .help(description)
         .min_h(30.0)
         .px(4.0)
@@ -51,7 +51,7 @@ fn switcher(description: &str) -> El {
         .min_w(0.0)
         .radius(9.0)
         .focusable(true)
-        .focus_ring(2.0, 0.0, kit::primary().alpha(0.5))
+        .focus_ring(2.0, 0.0, kit::primary())
         .cursor(Cursor::Pointer)
         .hover_fill(kit::accent())
         .on_press(|state: &mut State| state.menu = Some(Menu::Servers))
@@ -89,7 +89,7 @@ pub fn admin_header(state: &State) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(slot().child(back_button("admin-back", back)))
-                .child(say(label, kit::TITLE, kit::foreground()).key("admin-title"))
+                .child(say(label, kit::TITLE, kit::foreground()).key("admin-title").role("heading"))
                 .child(slot().child(deployment(state).grow(1.0))),
         )
     })
@@ -161,7 +161,7 @@ pub fn usage(overview: &Overview) -> El {
                 .key("usage-budget")
                 .autofocus()
                 .role("menuitem")
-                .label("Monthly budget")
+                .label(format!("This month {amount} · Monthly budget"))
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .radius(9.0)
@@ -202,11 +202,24 @@ pub fn header(state: &State, now: i64) -> El {
     let key = if overview.is_some() { "toolbar" } else { "signin-toolbar" };
     let version = (state.visit(), name, words, state.adding, counts, budget, alerts, create);
     rune::memo(key, version, || {
-        let switcher = switcher(&format!("{name} · {words}"))
-            .h(30.0)
+        let title = row()
+            .gap(4.0)
+            .items_center()
             .child(say(name, kit::TITLE, kit::foreground()).shrink().min_w(0.0).truncate())
             .child(glyph(&icons::DOWN, 12.0, kit::muted_text()));
-        let mut head = row().h(52.0).px(14.0).gap(6.0).items_center();
+        // Says in words what the ring beside it draws, or why there is nothing to draw.
+        let words = match counts {
+            Some((_, 0)) if online => "No VMs".to_owned(),
+            Some((awake, total)) if online => format!("{awake} of {total} awake"),
+            _ => words.to_owned(),
+        };
+        let spoken = if state.adding { name.to_owned() } else { format!("{name} {words}") };
+        let summary = (!state.adding).then(|| {
+            let dot = (counts.is_none() || !online).then(|| kit::dot(color));
+            row().gap(6.0).items_center().children(dot).child(say(words, SMALL, kit::muted_text()).shrink().min_w(0.0).truncate())
+        });
+        let switcher = switcher(&spoken).h(40.0).child(col().shrink().min_w(0.0).child(title).children(summary));
+        let mut head = row().h(52.0).pl(12.0).pr(14.0).gap(4.0).items_center();
         if let (Some(data), Some((awake, total))) = (overview, counts) {
             let spent = data.budget.spent;
             let label = format!("{awake} of {total} awake · {} this month", money(spent.amount, spent.partial));
@@ -216,9 +229,9 @@ pub fn header(state: &State, now: i64) -> El {
                     .role("button")
                     .label(&label)
                     .help(&label)
-                    .size(28.0, 30.0)
+                    .size(32.0, 32.0)
                     .center()
-                    .radius(14.0)
+                    .radius(16.0)
                     .cursor(Cursor::Pointer)
                     .focusable(true)
                     .focus_ring(2.0, 0.0, tone)
@@ -229,9 +242,6 @@ pub fn header(state: &State, now: i64) -> El {
             );
         }
         head = head.child(switcher).child(spacer());
-        if !state.adding && (!online || overview.is_none()) {
-            head = head.child(kit::dot(color)).child(say(words, SMALL, kit::muted_text()));
-        }
         let mut controls = row().gap(8.0).items_center();
         if let (Some(data), Some(create)) = (overview, create) {
             if online
@@ -247,7 +257,7 @@ pub fn header(state: &State, now: i64) -> El {
             let label = count(alerts, "alert");
             let bell = kit::toolbar_button("alerts", &icons::BELL, &label, |s: &mut State| s.menu = Some(Menu::Alerts));
             let indicator = (alerts > 0).then(|| {
-                el().key("alert-indicator").size(5.0, 5.0).radius(2.5).fill(kit::primary()).absolute(22.0, 5.0).inert().a11y_hidden()
+                el().key("alert-indicator").size(8.0, 8.0).radius(4.0).fill(kit::primary()).absolute(18.0, 6.0).inert().a11y_hidden()
             });
             controls = controls.child(bell.children(indicator)).child(create.button(state));
         }
@@ -268,7 +278,7 @@ pub fn tabs(tab: Tab, footer: bool) -> El {
 fn tab_bar(entries: &[(Tab, &'static str, &'static str)], current: Option<usize>, footer: bool) -> El {
     let tools = [&icons::KEY, &icons::DEVICES, &icons::SETTINGS];
     let width = (super::SIZE.0 - 28.0) / entries.len() as f32;
-    let height = if footer { 34.0 } else { 26.0 };
+    let height = if footer { 34.0 } else { 32.0 };
     let mut bar = row().role(if footer { "group" } else { "tablist" }).focus_group().focus_group_axis(FocusGroupAxis::Horizontal);
     if let Some(i) = current {
         bar = bar.child(
@@ -291,7 +301,7 @@ fn tab_bar(entries: &[(Tab, &'static str, &'static str)], current: Option<usize>
             .center()
             .radius(height / 2.0)
             .focusable(true)
-            .focus_ring(2.0, 0.0, kit::primary().alpha(0.6))
+            .focus_ring(2.0, 0.0, kit::primary())
             .cursor(Cursor::Pointer)
             .on_press(move |state: &mut State, tx: &mut Tx| {
                 tx.motion_curve(super::moves::ease());
@@ -308,7 +318,8 @@ fn tab_bar(entries: &[(Tab, &'static str, &'static str)], current: Option<usize>
             item = item.hover_fill(kit::muted());
         }
         item = if footer {
-            item.help(label).child(glyph(tools[i], 18.0, if selected { kit::primary() } else { kit::muted_text() }))
+            let (style, color) = if selected { (kit::SMALL_STRONG, kit::primary()) } else { (SMALL, kit::muted_text()) };
+            item.gap(6.0).child(glyph(tools[i], 16.0, color)).child(say(label, style, color))
         } else {
             item.child(say(label, if selected { STRONG } else { BODY }, kit::foreground()))
         };
@@ -317,6 +328,6 @@ fn tab_bar(entries: &[(Tab, &'static str, &'static str)], current: Option<usize>
     if footer {
         col().px(14.0).py(5.0).border_sides([1.0, 0.0, 0.0, 0.0], kit::line()).child(bar)
     } else {
-        col().px(11.0).pb(4.0).child(col().padding(3.0).radius(16.0).fill(kit::accent()).child(bar))
+        col().px(11.0).pb(4.0).child(col().padding(3.0).radius(19.0).fill(kit::accent()).child(bar))
     }
 }

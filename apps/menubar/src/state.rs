@@ -22,7 +22,9 @@ use crate::updater;
 /// Where VM Bridge listens unless it is started with --port.
 pub const LOCAL: &str = "http://127.0.0.1:3774";
 
-const TOAST_MS: i64 = 4_000;
+const TOAST_MS: i64 = 6_000;
+/// Longer for what went wrong, which takes longer to read and act on.
+const BAD_TOAST_MS: i64 = 12_000;
 /// How long a notice stays at the top of the panel when nothing newer replaces it.
 const NOTICE_MS: i64 = 30 * 60_000;
 const UPDATE_RETRY: Duration = Duration::from_secs(30 * 60);
@@ -167,7 +169,22 @@ pub struct Confirm {
     pub title: String,
     pub text: String,
     pub action: &'static str,
-    pub call: Call,
+    pub act: Act,
+}
+
+/// What a confirmed question does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Call(Call),
+    SignOut,
+    RemoveServer,
+}
+
+/// Which ways the open page can still scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pager {
+    pub up: bool,
+    pub down: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,6 +236,8 @@ pub struct State {
     pub home: Tab,
     pub expanded: Option<String>,
     pub sessions_at: f32,
+    /// Nothing for a page that fits.
+    pub pager: Option<Pager>,
     opener: Option<rune::ScrollAnchor>,
     pub return_to: ReturnTo,
     /// The VM whose details are open.
@@ -270,6 +289,7 @@ impl State {
             home: Tab::Vms,
             expanded: None,
             sessions_at: 0.0,
+            pager: None,
             opener: None,
             return_to: ReturnTo::Home,
             vm: None,
@@ -828,6 +848,26 @@ impl State {
         }
     }
 
+    pub fn ask_to_sign_out(&mut self) {
+        self.confirm = Some(Confirm {
+            machine: None,
+            title: format!("Sign out of {}?", self.server().name()),
+            text: "You will need the password to sign in again.".into(),
+            action: "Sign out",
+            act: Act::SignOut,
+        });
+    }
+
+    pub fn ask_to_remove_server(&mut self) {
+        self.confirm = Some(Confirm {
+            machine: None,
+            title: format!("Remove {}?", self.server().name()),
+            text: "You will need its address and password to add it again.".into(),
+            action: "Remove",
+            act: Act::RemoveServer,
+        });
+    }
+
     pub fn sign_out(&mut self) {
         self.reset_dashboard(true);
         self.fields.password.clear();
@@ -851,7 +891,7 @@ impl State {
     // Requests.
 
     pub fn say(&mut self, text: impl Into<String>, bad: bool) {
-        self.toast = Some(Toast { text: text.into(), bad, until: now_ms() + TOAST_MS });
+        self.toast = Some(Toast { text: text.into(), bad, until: now_ms() + if bad { BAD_TOAST_MS } else { TOAST_MS } });
     }
 
     pub fn busy(&self) -> bool {
@@ -967,12 +1007,23 @@ impl State {
         self.fields.env_value.clear();
     }
 
+    /// What a new device is called when nothing is typed.
+    pub fn next_device_name(&self) -> String {
+        let devices = self.overview().map_or(&[][..], |data| &data.clients);
+        let mut number = devices.len() + 1;
+        while devices.iter().any(|device| *device.name == *format!("Device {number}")) {
+            number += 1;
+        }
+        format!("Device {number}")
+    }
+
     pub fn pair(&mut self) {
-        let name = self.fields.device.text.trim().to_owned();
         // Enter pressed twice must not make two links.
-        if name.is_empty() || self.busy() {
+        if self.busy() {
             return;
         }
+        let typed = self.fields.device.text.trim();
+        let name = if typed.is_empty() { self.next_device_name() } else { typed.to_owned() };
         let sent = self.fields.device.text.clone();
         self.request(Call::post("/pairing", json!({ "name": name, "manageLinks": true })), move |state, value| {
             clear_sent(&mut state.fields.device, &sent);
@@ -1024,23 +1075,28 @@ impl State {
         }
         let sent = self.fields.budget.text.clone();
         let typed = sent.trim().trim_start_matches('$').to_owned();
-        let monthly = if typed.is_empty() {
-            Value::Null
-        } else {
-            typed.parse::<f64>().ok().filter(|usd| usd.is_finite()).map_or(Value::String(typed), |usd| json!(usd))
-        };
-        let said = if monthly.is_null() { "Budget removed" } else { "Budget saved" };
-        self.request(Call::put("/budget", json!({ "monthlyUsd": monthly })).done(said), move |state, _| {
+        // Saving an empty field must not take the budget away.
+        if typed.is_empty() {
+            return;
+        }
+        let monthly = typed.parse::<f64>().ok().filter(|usd| usd.is_finite()).map_or(Value::String(typed), |usd| json!(usd));
+        self.request(Call::put("/budget", json!({ "monthlyUsd": monthly })).done("Budget saved"), move |state, _| {
             clear_sent(&mut state.fields.budget, &sent);
         });
     }
 
     pub fn confirmed(&mut self) {
-        if let Some(confirm) = self.confirm.take()
-            && self.overview().is_some_and(|data| confirm.valid_for(data))
-            && confirm.machine.as_ref().is_none_or(|machine| self.vm.as_ref() == Some(&machine.vm))
-        {
-            self.call(confirm.call);
+        let Some(confirm) = self.confirm.take() else { return };
+        match confirm.act.clone() {
+            Act::SignOut => self.sign_out(),
+            Act::RemoveServer => self.remove_server(),
+            Act::Call(call) => {
+                if self.overview().is_some_and(|data| confirm.valid_for(data))
+                    && confirm.machine.as_ref().is_none_or(|machine| self.vm.as_ref() == Some(&machine.vm))
+                {
+                    self.call(call);
+                }
+            }
         }
     }
 

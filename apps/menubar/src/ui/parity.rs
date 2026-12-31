@@ -82,7 +82,7 @@ fn glass_tracks_the_whole_panel_and_respects_reduce_transparency() {
                     "menu" | "dashboard" | "new-vm" | "alerts" | "vm-back" | "admin-back" => 16.0,
                     "address-field" | "password-field" => 17.0,
                     "confirm" => 18.0,
-                    key if part.role == "status" && key.starts_with("toast-") => 16.0,
+                    key if matches!(part.role, "status" | "alert") && key.starts_with("toast-") => 16.0,
                     _ => continue,
                 };
                 let scale = panel.window_scale();
@@ -90,12 +90,13 @@ fn glass_tracks_the_whole_panel_and_respects_reduce_transparency() {
                     d.radius == radius * scale && d.rect.iter().zip(part.rect).all(|(pixel, point)| (pixel - point * scale).abs() <= 1.0)
                 });
                 assert!(covered, "{name}: missing glass on {key} {:?}", part.rect);
+                // Fields always have an outline, red only when what was typed is wrong. Nothing else on glass has one.
                 let invalid = match key {
-                    "address-field" => panel.state.address_error.is_some(),
-                    "password-field" => matches!(panel.state.server().status, Status::SignedOut(Some(_))),
-                    _ => false,
+                    "address-field" => Some(panel.state.address_error.is_some()),
+                    "password-field" => Some(matches!(panel.state.server().status, Status::SignedOut(Some(_)))),
+                    _ => None,
                 };
-                assert_eq!(part.border_color, invalid.then(kit::destructive), "{name}: unexpected outline on {key}");
+                assert_eq!(part.border_color.map(|color| color == kit::destructive()), invalid, "{name}: unexpected outline on {key}");
                 if matches!(key, "menu" | "confirm") {
                     assert!(part.backdrop_blur > 0.0, "{name}: content behind {key} must be blurred");
                 }
@@ -322,7 +323,7 @@ fn expanding_preserves_all_projects_agents_and_power_controls() {
 fn sleeping_rows_keep_the_count_when_agent_summaries_are_hidden() {
     let mut panel = sample(Tab::Vms);
     update(&mut panel, |s, _| s.sample_data().vms[0].state = VmState::Sleeping);
-    assert!(text(&panel, "2 open"));
+    assert!(text(&panel, "+1 repo · 2 open"));
     assert!(!text(&panel, "Review"));
     activate(&mut panel, "vm-vm1");
     assert!(text(&panel, "Review") && text(&panel, "Working"));
@@ -601,6 +602,71 @@ fn long_confirmations_keep_both_decisions_visible() {
 }
 
 #[test]
+fn every_screen_passes_the_accessibility_audit() {
+    let mut found = std::collections::BTreeSet::new();
+    for (name, scene) in crate::scenes::ALL {
+        for (dark, contrast) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut state = State::new(None);
+            scene(&mut state);
+            let mut panel = Runtime::new(state, |s, cx| col().child(view(s, cx)), SIZE, Env::new(dark, 2.0));
+            panel.set_system_reduced_transparency(true);
+            panel.set_system_increased_contrast(contrast);
+            settle(&mut panel);
+            // Contrast is left out: the audit mixes see-through fills differently from how they are drawn.
+            for issue in panel.a11y_audit_with(&rune::A11yAuditOptions::new()) {
+                // These rows say everything they show, in the order that makes sense aloud.
+                let row = issue.key.as_deref().is_some_and(|key| key.starts_with("vm-") || key.starts_with("session-"));
+                if row && issue.rule.as_str() == "label-in-name-mismatch" {
+                    continue;
+                }
+                found.insert(format!("{} {:?} dark={dark} contrast={contrast} {name}: {}", issue.rule.as_str(), issue.key, issue.detail));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.into_iter().collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn a_long_page_scrolls_to_both_ends_with_clicks_alone() {
+    let mut panel = sample(Tab::Settings);
+    assert!(element(&panel, "page-up").disabled && !element(&panel, "page-down").disabled);
+    let mut presses = 0;
+    while !element(&panel, "page-down").disabled {
+        activate(&mut panel, "page-down");
+        presses += 1;
+        assert!(presses < 10);
+    }
+    let parts = panel.elements();
+    let (last, bar) = (by_key(&parts, "sign-out").rect, by_key(&parts, "pager").rect);
+    assert!(last[1] + last[3] <= bar[1], "{last:?} {bar:?}");
+    for _ in 0..presses {
+        activate(&mut panel, "page-up");
+    }
+    assert!(element(&panel, "page-up").disabled);
+    activate(&mut panel, "tab-devices");
+    assert!(panel.elements().iter().all(|part| part.key.as_deref() != Some("pager")), "Devices fits");
+    update(&mut panel, |s, _| s.show_vm("vm1".into()));
+    settle(&mut panel);
+    activate(&mut panel, "page-down");
+    assert!(!element(&panel, "page-up").disabled, "a VM's own page scrolls the same way");
+}
+
+#[test]
+fn slips_do_not_sign_out_or_remove_the_budget() {
+    let mut panel = sample(Tab::Settings);
+    assert!(element(&panel, "budget-save").disabled);
+    update(&mut panel, |s, _| s.save_budget());
+    assert!(panel.state.recorded_calls.is_empty());
+    activate_all(&mut panel, &["budget-more", "budget-more", "budget-less"]);
+    assert_eq!(panel.state.fields.budget.text, "60");
+    update(&mut panel, |_, tx| tx.scroll_key_to("vm-bridge", 0.0));
+    activate_all(&mut panel, &["sign-out", "confirm-cancel"]);
+    assert!(panel.state.overview().is_some());
+    activate_all(&mut panel, &["sign-out", "confirm-go"]);
+    assert!(matches!(panel.state.server().status, Status::SignedOut(_)));
+}
+
+#[test]
 fn feedback_leaves_the_last_settings_actions_accessible() {
     let mut panel = sample(Tab::Settings);
     update(&mut panel, |s, tx| {
@@ -786,7 +852,7 @@ mod requests {
         });
         dispatch(&mut panel, &["idle-less"], Method::PUT, "/settings", Some(json!({"idleMinutes": 10})));
         dispatch(&mut panel, &["idle-more"], Method::PUT, "/settings", Some(json!({"idleMinutes": 20})));
-        dispatch(&mut panel, &["budget-save"], Method::PUT, "/budget", Some(json!({"monthlyUsd": null})));
+        dispatch(&mut panel, &["budget-remove", "confirm-go"], Method::PUT, "/budget", Some(json!({"monthlyUsd": null})));
         update(&mut panel, |s, _| s.fields.budget.text = "$41.75".into());
         dispatch(&mut panel, &["budget-save"], Method::PUT, "/budget", Some(json!({"monthlyUsd": 41.75})));
         dispatch(&mut panel, &["budget-stop"], Method::PUT, "/budget", Some(json!({"stopAtLimit": true})));
@@ -836,6 +902,8 @@ mod requests {
         let mut panel = sample(Tab::Devices);
         update(&mut panel, |s, _| s.fields.device.text = " Example laptop ".into());
         dispatch(&mut panel, &["pair"], Method::POST, "/pairing", Some(json!({"name": "Example laptop", "manageLinks": true})));
+        update(&mut panel, |s, _| s.fields.device.clear());
+        dispatch(&mut panel, &["pair"], Method::POST, "/pairing", Some(json!({"name": "Device 4", "manageLinks": true})));
         dispatch(&mut panel, &["device-remove-c1", "confirm-go"], Method::DELETE, "/clients/c1", None);
         dispatch(&mut panel, &["tab-secrets", "use-a3"], Method::POST, "/agents/a3/use", Some(json!({})));
         activate(&mut panel, "env-add");

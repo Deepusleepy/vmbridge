@@ -5,13 +5,13 @@ use super::kit::{self, BODY, Look, MONO, SMALL, STRONG, button, field, glyph, ic
 use super::moves;
 use crate::format::{ago, clock};
 use crate::model::{Device, Overview, PairingUrl};
-use crate::state::{Call, Confirm, State};
+use crate::state::{Act, Call, Confirm, State};
 use crate::t3;
 
 pub fn view(state: &State, overview: &Overview, now: i64) -> El {
     let devices = &overview.clients;
     let list = if devices.is_empty() {
-        kit::empty("No devices yet")
+        kit::nothing("No devices yet")
     } else {
         kit::rows(devices.iter().map(|device| line(state, device, state.server().log.failing(&device.id, now), now)))
     };
@@ -22,26 +22,28 @@ pub fn view(state: &State, overview: &Overview, now: i64) -> El {
 fn line(state: &State, device: &Device, failing: Option<&str>, now: i64) -> El {
     let paired = ago(device.created_at, now);
     let seen = match (device.connected, device.last_connected_at) {
-        (true, _) => format!("Paired {paired}"),
-        (false, Some(at)) => format!("Last seen {}, paired {paired}", clock(at, now)),
-        (false, None) => format!("Never connected, paired {paired}"),
+        (true, _) => format!("Connected · paired {paired}"),
+        (false, Some(at)) => format!("Last seen {} · paired {paired}", clock(at, now)),
+        (false, None) => format!("Never connected · paired {paired}"),
     };
-    let name = row().gap(8.0).items_center().child(say(&*device.name, STRONG, kit::foreground()).shrink().truncate()).children(
-        device.connected.then(|| kit::pill().child(kit::dot(kit::success())).child(say("Connected", kit::SMALL_STRONG, kit::foreground()))),
-    );
+    let seen = row()
+        .gap(6.0)
+        .items_center()
+        .children(device.connected.then(|| kit::dot(kit::success())))
+        .child(say(seen, SMALL, kit::muted_text()).shrink().min_w(0.0).truncate());
     let confirm = Confirm {
         machine: None,
         title: format!("Remove {}?", device.name),
         text: "It will need a new link to connect again.".into(),
         action: "Remove",
-        call: Call::delete(format!("/clients/{}", device.id)),
+        act: Act::Call(Call::delete(format!("/clients/{}", device.id))),
     };
     let words = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)
-        .child(name)
-        .child(say(seen, SMALL, kit::muted_text()).truncate())
+        .child(say(&*device.name, STRONG, kit::foreground()).truncate())
+        .child(seen)
         .children(failing.map(|reason| say(format!("Its requests are failing: {reason}"), SMALL, kit::destructive()).max_lines(2)));
     moves::joins(row())
         .key(format!("device-{}", device.id))
@@ -55,7 +57,7 @@ fn line(state: &State, device: &Device, failing: Option<&str>, now: i64) -> El {
         .child(icon_button(
             format!("device-remove-{}", device.id),
             &icons::TRASH,
-            "Remove",
+            &format!("Remove {}", device.name),
             state.on_server(move |state| state.confirm = Some(confirm.clone())),
         ))
 }
@@ -64,12 +66,11 @@ fn pair(state: &State) -> El {
     let content = match &state.pairing {
         Some(link) => paired(link, state.server().loopback()),
         None => {
-            let named = !state.fields.device.text.trim().is_empty();
             let name = field(
                 "device-name",
                 "Device name",
                 &state.fields.device,
-                "Work laptop",
+                &state.next_device_name(),
                 false,
                 |state| &mut state.fields.device,
                 state.on_server(State::pair),
@@ -78,7 +79,7 @@ fn pair(state: &State) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(name.grow(1.0).min_w(0.0))
-                .child(button("pair", "Create link", None, Look::Primary, named && !state.busy(), state.on_server(State::pair)).h(34.0))
+                .child(button("pair", "Create link", None, Look::Primary, !state.busy(), state.on_server(State::pair)).h(34.0))
         }
     };
     kit::section("Pair a device", None, content)

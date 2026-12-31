@@ -2,11 +2,11 @@ use rune::{Color, El, Tx, col, row};
 use serde_json::json;
 
 use super::icons;
-use super::kit::{self, Look, MONO, SMALL, badge, button, field, icon_button, say};
+use super::kit::{self, Look, MONO, SMALL, button, field, icon_button, say};
 use super::moves;
 use crate::format::{count, elapsed};
 use crate::model::{AgentProfile, Overview, Provider};
-use crate::state::{Call, Confirm, State};
+use crate::state::{Act, Call, Confirm, State};
 
 pub fn view(state: &State, overview: &Overview, now: i64) -> El {
     col().gap(20.0).child(variables(state, overview)).children(agents(state, overview)).child(accounts(state, overview, now))
@@ -49,11 +49,9 @@ fn variable(state: &State, name: &str) -> El {
         .h(40.0)
         .pl(12.0)
         .pr(6.0)
-        .gap(8.0)
         .items_center()
         .child(say(name, MONO, kit::foreground()).grow(1.0).min_w(0.0).truncate())
-        .child(say("••••••", SMALL, kit::faint()).a11y_hidden())
-        .child(icon_button(format!("env-change-{name}"), &icons::EDIT, "Change", move |state: &mut State, tx: &mut Tx| {
+        .child(icon_button(format!("env-change-{name}"), &icons::EDIT, &format!("Change {name}"), move |state: &mut State, tx: &mut Tx| {
             if state.visit() != visit {
                 return;
             }
@@ -63,14 +61,14 @@ fn variable(state: &State, name: &str) -> El {
         .child(icon_button(
             format!("env-remove-{name}"),
             &icons::TRASH,
-            "Remove",
+            &format!("Remove {name}"),
             state.on_server(move |state| {
                 state.confirm = Some(Confirm {
                     machine: None,
                     title: format!("Remove {remove}?"),
                     text: "VMs lose it once nothing runs on them. If it was a secret, revoke it at its source too.".into(),
                     action: "Remove",
-                    call: Call::delete(format!("/env/{remove}")).done(format!("{remove} removed")),
+                    act: Act::Call(Call::delete(format!("/env/{remove}")).done(format!("{remove} removed"))),
                 });
             }),
         ))
@@ -90,11 +88,25 @@ fn form(state: &State, changing: Option<&str>) -> El {
             false,
             |state| &mut state.fields.env_name,
             |_, tx| tx.focus("env-value", false),
-        ),
+        )
+        // A copied NAME=value line fills both.
+        .children(kit::paste("env-name", &fields.env_name, |state, text| match text.split_once('=') {
+            Some((name, value)) => {
+                state.fields.env_name.paste(name.trim());
+                state.fields.env_value.clear();
+                state.fields.env_value.paste(value.trim());
+            }
+            None => {
+                state.fields.env_name.paste(text);
+            }
+        })),
     };
     let hint = if changing.is_some() { "New value" } else { "Value" };
     let value =
-        field("env-value", "Value", &fields.env_value, hint, false, |state| &mut state.fields.env_value, state.on_server(State::save_env));
+        field("env-value", "Value", &fields.env_value, hint, false, |state| &mut state.fields.env_value, state.on_server(State::save_env))
+            .children(kit::paste("env-value", &fields.env_value, |state, text| {
+                state.fields.env_value.paste(text);
+            }));
     let buttons = row()
         .gap(8.0)
         .justify_end()
@@ -116,12 +128,18 @@ fn agents(state: &State, overview: &Overview) -> Option<El> {
         let detail = match (&profile.error, &profile.detail) {
             (Some(error), _) => say(&**error, SMALL, kit::destructive()).max_lines(2),
             (None, None) => say(method, SMALL, kit::muted_text()),
-            (None, Some(detail)) => {
-                row().items_center().child(say(format!("{method}, "), SMALL, kit::muted_text())).child(kit::private(state, detail))
-            }
+            (None, Some(detail)) => row().items_center().child(say(format!("{method} · "), SMALL, kit::muted_text())).child(kit::private(
+                state,
+                &profile.name,
+                detail,
+            )),
         };
         let control = if profile.in_use {
-            badge("In use", kit::foreground())
+            row().gap(4.0).items_center().child(kit::glyph(&icons::TICK, 14.0, kit::success())).child(say(
+                "In use",
+                SMALL,
+                kit::muted_text(),
+            ))
         } else {
             let path = format!("/agents/{}/use", profile.id);
             button(
@@ -132,6 +150,7 @@ fn agents(state: &State, overview: &Overview) -> Option<El> {
                 !state.busy(),
                 state.on_server(move |state| state.call(Call::post(path.clone(), json!({})))),
             )
+            .label(format!("Use {}", profile.name))
         };
         account(state, &profile.agent, &profile.name, Some(detail), control).key(format!("agent-{}", profile.id))
     };
@@ -143,9 +162,9 @@ fn accounts(state: &State, overview: &Overview, now: i64) -> El {
     let (name, login, status) = match &overview.github {
         Some(account) => {
             let login = say(format!("@{}", account.login), SMALL, kit::muted_text()).truncate();
-            (account.name.as_ref().unwrap_or(&account.login).as_str(), Some(login), badge("Connected", kit::success()))
+            (account.name.as_ref().unwrap_or(&account.login).as_str(), Some(login), say("Connected", SMALL, kit::success()))
         }
-        None => ("GitHub", None, badge("Not connected", kit::muted_text())),
+        None => ("GitHub", None, say("Not connected", SMALL, kit::muted_text())),
     };
     let mark =
         rune::el().size(28.0, 28.0).center().radius(7.0).fill(kit::accent()).child(kit::glyph(&icons::GITHUB, 17.0, kit::foreground()));
@@ -157,9 +176,9 @@ fn accounts(state: &State, overview: &Overview, now: i64) -> El {
         let signed_in = provider.sign_in.as_ref().filter(|sign_in| sign_in.connected).and_then(|sign_in| sign_in.account.as_ref());
         let detail = match trouble {
             Some(trouble) => Some(say(trouble, SMALL, kit::destructive()).max_lines(2)),
-            None => signed_in.map(|account| kit::private(state, account)),
+            None => signed_in.map(|account| kit::private(state, &provider.label, account)),
         };
-        account(state, &provider.id, &provider.label, detail, badge(words, color)).key(format!("account-{}", provider.id))
+        account(state, &provider.id, &provider.label, detail, say(words, SMALL, color)).key(format!("account-{}", provider.id))
     };
     kit::section("Accounts", None, kit::rows(std::iter::once(github).chain(overview.providers.iter().map(provider))))
 }
