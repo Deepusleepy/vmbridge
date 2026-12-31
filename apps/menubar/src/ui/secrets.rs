@@ -122,7 +122,8 @@ fn form(state: &State, changing: Option<&str>) -> El {
             Some((name, value)) => match assigned(value) {
                 Some(value) => {
                     let name = name.trim();
-                    state.fields.env_name.paste(name.strip_prefix("export ").unwrap_or(name).trim());
+                    let exported = name.strip_prefix("export").filter(|rest| rest.starts_with(char::is_whitespace));
+                    state.fields.env_name.paste(exported.unwrap_or(name).trim());
                     state.fields.env_value.clear();
                     state.fields.env_value.paste(&value);
                 }

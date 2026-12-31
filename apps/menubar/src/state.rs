@@ -13,7 +13,7 @@ use crate::alerts::{self, Goes, Highlight, News};
 use crate::client;
 use crate::format::now_ms;
 use crate::link::{Event, Link};
-use crate::model::{Notice, Overview, Pairing, PairingUrl, UPDATE};
+use crate::model::{Notice, Overview, Pairing, PairingUrl, Settings, UPDATE};
 use crate::saved::Saved;
 use crate::traffic::Recent;
 use crate::ui::logos;
@@ -1066,21 +1066,30 @@ impl State {
                     self.call(Call::put("/settings", body));
                     return;
                 }
-                let id = id.to_owned();
-                self.send(move |client| client.set_idle(&id, previous, minutes), Self::settings_saved);
+                let (id, before) = (id.to_owned(), settings.clone());
+                self.send(
+                    move |client| client.set_idle(&id, previous, minutes),
+                    move |state, answer| state.settings_saved(&before, answer),
+                );
             }
             (None, None) if settings.idle_minutes == displayed => {
-                self.request(Call::put("/settings", json!({ "idleMinutes": minutes })), Self::settings_saved);
+                let before = settings.clone();
+                self.request(Call::put("/settings", json!({ "idleMinutes": minutes })), move |state, answer| {
+                    state.settings_saved(&before, answer);
+                });
             }
             _ => {}
         }
     }
 
-    /// Shows what was saved before the next overview comes, so another click starts from it.
-    fn settings_saved(&mut self, answer: Value) {
+    /// Shows what was saved before the next overview comes, so another click starts from it. Settings that changed since
+    /// `before` came in an overview, which may be newer than this answer.
+    fn settings_saved(&mut self, before: &Settings, answer: Value) {
         let current = self.current;
-        if let (Some(overview), Ok(settings)) = (&mut self.servers[current].overview, serde_json::from_value(answer)) {
-            overview.settings = settings;
+        if let (Some(overview), Ok(saved)) = (&mut self.servers[current].overview, serde_json::from_value(answer))
+            && overview.settings == *before
+        {
+            overview.settings = saved;
         }
     }
 
@@ -1360,9 +1369,13 @@ mod tests {
     fn a_saved_sleep_timer_shows_before_the_next_overview() {
         let mut state = State::new(None);
         state.servers[0].overview = Some(Overview::default());
-        state.settings_saved(json!({ "providerIdleMinutes": { "boat": 35 } }));
-        let shown = state.overview().unwrap().settings.provider_idle_minutes.as_ref().unwrap();
-        assert_eq!(shown["boat"], 35);
+        let shown = |state: &State| state.overview().unwrap().settings.provider_idle_minutes.as_ref().unwrap()["boat"];
+        let before = Settings::default();
+        state.settings_saved(&before, json!({ "providerIdleMinutes": { "boat": 35 } }));
+        assert_eq!(shown(&state), 35);
+        // Someone else's change came in an overview before this answer.
+        state.settings_saved(&before, json!({ "providerIdleMinutes": { "boat": 40 } }));
+        assert_eq!(shown(&state), 35);
     }
 
     #[test]

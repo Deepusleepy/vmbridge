@@ -369,7 +369,7 @@ fn paste_buttons_keep_values_exact_and_refuse_what_the_field_would_change() {
     answer_paste(&mut panel, " spaced value \r\n");
     assert_eq!(typed(&panel), pair("", " spaced value "));
     activate(&mut panel, "env-name-paste");
-    answer_paste(&mut panel, "export TOKEN=\"a b\"\n");
+    answer_paste(&mut panel, "export\tTOKEN=\"a b\"\n");
     assert_eq!(typed(&panel), pair("TOKEN", "a b"));
     for copied in ["first\nsecond", " \n"] {
         activate_all(&mut panel, &["env-cancel", "env-add", "env-value-paste"]);
