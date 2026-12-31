@@ -847,15 +847,6 @@ export class Admin {
 
     if (path === "/settings" && method === "PUT") {
       const input = await body(request);
-      const expected = input.expectedProviderIdleMinutes;
-      if (expected !== undefined) {
-        if (!expected || typeof expected !== "object" || Array.isArray(expected)) throw new BadRequest("Send the previous idle minutes of each provider.");
-        const current = settings.get("providerIdleMinutes");
-        const entries = Object.entries(expected);
-        if (entries.length !== Object.keys(current).length || entries.some(([id, minutes]) => !isProvider(id) || current[id] !== minutes)) {
-          return json({ error: "Sleep settings changed. Try again." }, 409);
-        }
-      }
       if (input.vmSizes !== undefined) {
         if (typeof input.vmSizes !== "object" || input.vmSizes === null) throw new BadRequest("Send a size for each provider.");
         const sizes: Partial<Record<ProviderId, VmSize>> = {};

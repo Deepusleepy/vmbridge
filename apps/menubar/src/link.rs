@@ -522,7 +522,6 @@ mod tests {
         assert_eq!(
             sent,
             serde_json::json!({
-                "expectedProviderIdleMinutes": {"instabox":5,"boat":35},
                 "providerIdleMinutes": {"instabox":10,"boat":35}
             })
         );

@@ -874,13 +874,7 @@ mod requests {
             }
         });
         assert!(text(&panel, "15 min") && text(&panel, "30 min") && text(&panel, "45 min"));
-        dispatch(
-            &mut panel,
-            &["idle-more-boat"],
-            Method::PUT,
-            "/settings",
-            Some(json!({"expectedProviderIdleMinutes":{},"providerIdleMinutes":{"boat":35}})),
-        );
+        dispatch(&mut panel, &["idle-more-boat"], Method::PUT, "/settings", Some(json!({"providerIdleMinutes":{"boat":35}})));
         update(&mut panel, |s, _| {
             s.sample_data().settings =
                 serde_json::from_value(json!({"providerIdleMinutes":{"instabox":1,"boat":19,"aws":240,"ssh":12}})).unwrap();
@@ -891,7 +885,6 @@ mod requests {
             Method::PUT,
             "/settings",
             Some(json!({
-                "expectedProviderIdleMinutes":{"instabox":1,"boat":19,"aws":240,"ssh":12},
                 "providerIdleMinutes":{"instabox":1,"boat":15,"aws":240,"ssh":12}
             })),
         );

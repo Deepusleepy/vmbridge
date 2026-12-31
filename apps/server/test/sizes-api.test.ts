@@ -69,17 +69,6 @@ test("each provider's idle minutes are whole and 1 to 240, and leaving one out g
   expect(await put("/settings", { providerIdleMinutes: { boxd: 1 } })).toMatchObject({ body: { providerIdleMinutes: { boxd: 1 } } });
 });
 
-test("a stale provider timer edit cannot overwrite another client's changes", async () => {
-  const expectedProviderIdleMinutes = { boat: 30, instabox: 5 };
-  const edit = { expectedProviderIdleMinutes, providerIdleMinutes: { boat: 30, instabox: 10 } };
-  const current = { boat: 60, instabox: 5 };
-  expect((await put("/settings", { providerIdleMinutes: current })).status).toBe(200);
-  expect((await put("/settings", edit)).status).toBe(409);
-  expect((await put("/settings", {})).body.providerIdleMinutes).toEqual(current);
-  const retry = { expectedProviderIdleMinutes: { instabox: 5, boat: 60 }, providerIdleMinutes: { ...current, instabox: 10 } };
-  expect(await put("/settings", retry)).toMatchObject({ status: 200, body: { providerIdleMinutes: retry.providerIdleMinutes } });
-});
-
 test("a rule's size must be its provider's, or any provider's when the rule names none", async () => {
   expect((await put("/repo-rules", { rules: [{ repo: "acme/api", provider: "daytona", size: "8x16" }] })).status).toBe(400);
   expect((await put("/repo-rules", { rules: [{ repo: "acme/api", provider: null, size: "3x7" }] })).status).toBe(400);

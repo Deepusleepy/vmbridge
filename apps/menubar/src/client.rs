@@ -49,9 +49,8 @@ pub fn idle_update(settings: crate::model::Settings, provider: &str, previous: O
     let Some(mut times) = settings.provider_idle_minutes.filter(|times| times.get(provider).copied() == previous) else {
         return Err(Failure::Refused(409, "Sleep settings changed. Try again.".into()));
     };
-    let expected = times.clone();
     times.insert(provider.to_owned(), minutes);
-    Ok(json!({ "providerIdleMinutes": times, "expectedProviderIdleMinutes": expected }))
+    Ok(json!({ "providerIdleMinutes": times }))
 }
 
 impl Client {
